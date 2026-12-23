@@ -69,4 +69,49 @@ assert.throws(() => {
 // 7. Module remains healthy after caught exception
 assert.equal(vf3.solveSubgraph(triPattern, triTarget).count, 1);
 
+// 8. Pattern symmetry breaking (K4 in K6: |Aut(K4)|=24, unique=C(6,4)=15, raw=360)
+const k4Src = [], k4Dst = [], k6Src = [], k6Dst = [];
+for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if (i !== j) { k4Src.push(i); k4Dst.push(j); }
+for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) if (i !== j) { k6Src.push(i); k6Dst.push(j); }
+const k4Raw = vf3.solveSubgraph(
+  { numNodes: 4, edgeSrc: k4Src, edgeDst: k4Dst },
+  { numNodes: 6, edgeSrc: k6Src, edgeDst: k6Dst },
+  { algorithm: "vf3l", maxSolutions: 0 }
+);
+const k4Sym = vf3.solveSubgraph(
+  { numNodes: 4, edgeSrc: k4Src, edgeDst: k4Dst },
+  { numNodes: 6, edgeSrc: k6Src, edgeDst: k6Dst },
+  { algorithm: "vf3l", symmetryBreaking: true, maxSolutions: 0 }
+);
+assert.equal(k4Raw.count, 360);
+assert.equal(k4Sym.autSize, 24);
+assert.equal(k4Sym.count, 15);
+assert.equal(k4Sym.count * k4Sym.autSize, k4Raw.count);
+
+// 9. Node-Cover monomorphism counting & compact solutions (6-star in 31-node hub = 427,518,000)
+const hubSrc = [], hubDst = [];
+for (let i = 1; i <= 30; i++) { hubSrc.push(0); hubDst.push(i); }
+const star6 = { numNodes: 7, edgeSrc: [0, 0, 0, 0, 0, 0], edgeDst: [1, 2, 3, 4, 5, 6] };
+const ncRes = vf3.solveNodeCover(star6, { numNodes: 31, edgeSrc: hubSrc, edgeDst: hubDst });
+assert.equal(ncRes.totalCount, 427518000);
+assert.equal(ncRes.coverMatches, 1);
+assert.equal(ncRes.coverSize, 1);
+assert.equal(ncRes.indepSize, 6);
+assert.equal(ncRes.compactSolutions.length, 1);
+assert.equal(ncRes.compactSolutions[0].count, 427518000);
+
+// 10. Exact MCSP and SNSP candidate validation
+const mcsp = vf3.validateCandidates(triPattern, triTarget, { induced: true });
+assert.deepEqual(mcsp.signalNodes, [0, 1, 2]);
+assert.deepEqual(mcsp.candidates, [[0], [1], [2]]);
+const snsp = vf3.validateCandidates(triPattern, triTarget, { induced: true, signalOnly: true });
+assert.deepEqual(snsp.signalNodes, [0, 1, 2]);
+
+// 11. Self-loop support when allowSelfLoops is true
+const slPatt = { numNodes: 2, edgeSrc: [0, 0], edgeDst: [1, 0], edgeLabels: [1, 7] };
+const slTarg = { numNodes: 3, edgeSrc: [0, 1, 0], edgeDst: [1, 2, 0], edgeLabels: [1, 1, 7] };
+assert.equal(vf3.solveSubgraph(slPatt, slTarg, { algorithm: "vf3l", allowSelfLoops: true }).count, 1);
+assert.equal(vf3.solveSubgraph({ numNodes: 2, edgeSrc: [0], edgeDst: [1], edgeLabels: [1] }, slTarg,
+  { algorithm: "vf3l", induced: true, allowSelfLoops: true }).count, 1);
+
 console.log("ALL WASM TESTS PASSED!");

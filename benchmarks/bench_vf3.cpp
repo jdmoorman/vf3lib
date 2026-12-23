@@ -12,10 +12,13 @@
 #include <vector>
 
 #include "ARGraph.hpp"
+#include "CandidateValidator.hpp"
 #include "FastCheck.hpp"
 #include "MatchingEngine.hpp"
 #include "NodeClassifier.hpp"
+#include "NodeCoverMatcher.hpp"
 #include "ProbabilityStrategy.hpp"
+#include "SymmetryBreaker.hpp"
 #include "VF3LightSubState.hpp"
 #include "VF3NodeSorter.hpp"
 #include "VF3SubState.hpp"
@@ -274,6 +277,52 @@ int main(int argc, char** argv) {
         MemoryARGLoader<int32_t, int32_t> pl({1, 1, 1, 1}, {0, 0, 1, 2, 1}, {1, 2, 3, 3, 2}, {1, 1, 1, 1, 1});
         ARGraph<int32_t, int32_t> patt(&pl);
         bench_engines_on_pair("propgraph/er5k_diamond", patt, targ, threads, rows);
+
+        // 5. New feature benchmarks: symmetry breaking, Node-Cover counting, MCSP validation
+        {
+            auto k5 = make_clique(5), k11 = make_clique(11);
+            NodeClassifier<int32_t, int32_t> tc(&k11), pc(&k5, tc);
+            auto cp = pc.GetClasses(), ct = tc.GetClasses();
+            VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&k11);
+            auto ord = sorter.SortNodes(&k5);
+            size_t total_sym = 0;
+            double ms = measure_median_ms([&]() {
+                auto sym = ComputeSymmetryConstraints(&k5, ord);
+                using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
+                SL s0(&k5, &k11, cp.data(), ct.data(), pc.CountClasses(), ord.data(), false, &sym.sym_lt);
+                MatchingEngine<SL> me(false);
+                me.FindAllMatchings(s0);
+                total_sym = me.GetSolutionsCount() * sym.aut_size;
+            }, 5, 80.0);
+            if (total_sym != 55440) throw std::runtime_error("k5_in_k11/vf3l_sym mismatch");
+            rows.push_back({"stress/k5_in_k11/vf3l_sym", total_sym, ms});
+        }
+        {
+            std::vector<int32_t> hnl(41, 0);
+            std::vector<nodeID_t> hs, hd;
+            std::vector<int32_t> hel;
+            for (uint32_t i = 1; i <= 40; ++i) { hs.push_back(0); hd.push_back(i); hel.push_back(1); }
+            MemoryARGLoader<int32_t, int32_t> htl(hnl, hs, hd, hel);
+            ARGraph<int32_t, int32_t> hub(&htl);
+            MemoryARGLoader<int32_t, int32_t> spl(
+                std::vector<int32_t>(6, 0), {0, 0, 0, 0, 0}, {1, 2, 3, 4, 5}, {1, 1, 1, 1, 1});
+            ARGraph<int32_t, int32_t> star5(&spl);
+            size_t nc_cnt = 0;
+            double ms = measure_median_ms([&]() {
+                auto r = MatchNodeCoverMonomorphism(&star5, &hub, false);
+                nc_cnt = static_cast<size_t>(r.total_count);
+            }, 5, 50.0);
+            if (nc_cnt != 78960960ULL) throw std::runtime_error("star5_hub40/nodecover mismatch");
+            rows.push_back({"stress/star5_hub40/nodecover", nc_cnt, ms});
+        }
+        {
+            size_t sig_cnt = 0;
+            double ms = measure_median_ms([&]() {
+                auto vr = ValidateCandidates(&patt, &targ, false, false);
+                sig_cnt = vr.signal_nodes.size();
+            }, 3, 50.0, 20);
+            rows.push_back({"propgraph/er5k_diamond/mcsp", sig_cnt, ms});
+        }
     }
 
     // Print results table

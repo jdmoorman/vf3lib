@@ -19,6 +19,10 @@ export interface SolveOptions {
   undirected?: boolean;
   /** True to compare edgeLabels (default: true). */
   useEdgeLabels?: boolean;
+  /** True to preserve self-loops instead of ignoring them (default: false). */
+  allowSelfLoops?: boolean;
+  /** Break pattern automorphisms Aut(G1) to emit canonical unique embeddings only (uses vf3l, default: false). */
+  symmetryBreaking?: boolean;
   /** Maximum solutions to collect before stopping (default: 1000; 0 = unlimited). */
   maxSolutions?: number;
   /** Soft wall-clock timeout in milliseconds (default: 5000; 0 = unlimited). */
@@ -41,6 +45,8 @@ export interface TraceStep {
 
 export interface SolveResult {
   count: number;
+  /** Pattern automorphism group size |Aut(G1)| when symmetryBreaking is true (else 1). */
+  autSize: number;
   statesVisited: number;
   truncated: boolean;
   timedOut: boolean;
@@ -54,12 +60,70 @@ export interface SolveResult {
   traceTruncated?: boolean;
 }
 
+export interface NodeCoverOptions {
+  undirected?: boolean;
+  useEdgeLabels?: boolean;
+  allowSelfLoops?: boolean;
+  storeCompactSolutions?: boolean;
+  maxCompactSolutions?: number;
+  timeoutMs?: number;
+}
+
+export interface CompactSolution {
+  count: number;
+  coverMapping: [number, number][];
+  leafCandidates: { patternNode: number; candidates: number[] }[];
+}
+
+export interface NodeCoverResult {
+  totalCount: number;
+  coverMatches: number;
+  coverSize: number;
+  indepSize: number;
+  coverNodes: number[];
+  indepNodes: number[];
+  compactSolutions: CompactSolution[];
+  truncated: boolean;
+  timedOut: boolean;
+  elapsedMs: number;
+}
+
+export interface ValidateOptions {
+  induced?: boolean;
+  undirected?: boolean;
+  useEdgeLabels?: boolean;
+  allowSelfLoops?: boolean;
+  /** If true, solves SNSP (participating world nodes only) instead of full MCSP. */
+  signalOnly?: boolean;
+  timeoutMs?: number;
+}
+
+export interface ValidationResult {
+  /** Exact MCSP: candidates[u] lists world nodes v where f(u)=v in some match (empty if signalOnly=true). */
+  candidates: number[][];
+  /** Exact SNSP: world nodes participating in at least one match. */
+  signalNodes: number[];
+  solverCalls: number;
+  timedOut: boolean;
+  elapsedMs: number;
+}
+
 export interface VF3WasmModule {
   solveSubgraph(
     pattern: GraphInput,
     target: GraphInput,
     options?: SolveOptions
   ): SolveResult;
+  solveNodeCover(
+    pattern: GraphInput,
+    target: GraphInput,
+    options?: NodeCoverOptions
+  ): NodeCoverResult;
+  validateCandidates(
+    pattern: GraphInput,
+    target: GraphInput,
+    options?: ValidateOptions
+  ): ValidationResult;
 }
 
 export default function createVF3Module(

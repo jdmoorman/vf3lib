@@ -7,10 +7,13 @@
 #include <emscripten/val.h>
 
 #include "ARGraph.hpp"
+#include "CandidateValidator.hpp"
 #include "FastCheck.hpp"
 #include "MatchingEngine.hpp"
 #include "NodeClassifier.hpp"
+#include "NodeCoverMatcher.hpp"
 #include "ProbabilityStrategy.hpp"
+#include "SymmetryBreaker.hpp"
 #include "VF3LightSubState.hpp"
 #include "VF3NodeSorter.hpp"
 #include "VF3SubState.hpp"
@@ -42,6 +45,7 @@ struct SearchOutcome {
     std::vector<std::vector<uint32_t>> solutions; // each solution[p] = target node mapped to pattern node p
     size_t totalFound = 0;
     size_t statesVisited = 0;
+    double autSize = 1.0;
     bool truncated = false;
     bool timedOut = false;
     bool fastCheckPassed = true;
@@ -140,7 +144,8 @@ std::vector<T> jsArrayToVector(const val& arr) {
     return convertJSArrayToNumberVector<T>(arr);
 }
 
-ARGraph<NodeLabel, EdgeLabel> buildGraph(const val& graphObj, bool undirected, bool useEdgeLabels) {
+ARGraph<NodeLabel, EdgeLabel> buildGraph(const val& graphObj, bool undirected,
+                                         bool useEdgeLabels, bool allowSelfLoops) {
     uint32_t numNodes = graphObj["numNodes"].as<uint32_t>();
     std::vector<NodeLabel> nodeLabels;
     if (!graphObj["nodeLabels"].isUndefined() && !graphObj["nodeLabels"].isNull()) {
@@ -161,7 +166,8 @@ ARGraph<NodeLabel, EdgeLabel> buildGraph(const val& graphObj, bool undirected, b
         edgeLabels.assign(src.size(), 0);
     }
 
-    MemoryARGLoader<NodeLabel, EdgeLabel> loader(nodeLabels, src, dst, edgeLabels, undirected, true);
+    MemoryARGLoader<NodeLabel, EdgeLabel> loader(
+        nodeLabels, src, dst, edgeLabels, undirected, !allowSelfLoops);
     return ARGraph<NodeLabel, EdgeLabel>(&loader);
 }
 
@@ -172,6 +178,8 @@ val solveSubgraph(const val& patternObj, const val& targetObj, const val& option
     bool induced = true;
     bool undirected = false;
     bool useEdgeLabels = true;
+    bool allowSelfLoops = false;
+    bool symmetryBreaking = false;
     SearchLimits limits;
 
     if (!optionsObj.isUndefined() && !optionsObj.isNull()) {
@@ -179,14 +187,16 @@ val solveSubgraph(const val& patternObj, const val& targetObj, const val& option
         if (!optionsObj["induced"].isUndefined()) induced = optionsObj["induced"].as<bool>();
         if (!optionsObj["undirected"].isUndefined()) undirected = optionsObj["undirected"].as<bool>();
         if (!optionsObj["useEdgeLabels"].isUndefined()) useEdgeLabels = optionsObj["useEdgeLabels"].as<bool>();
+        if (!optionsObj["allowSelfLoops"].isUndefined()) allowSelfLoops = optionsObj["allowSelfLoops"].as<bool>();
+        if (!optionsObj["symmetryBreaking"].isUndefined()) symmetryBreaking = optionsObj["symmetryBreaking"].as<bool>();
         if (!optionsObj["maxSolutions"].isUndefined()) limits.maxSolutions = optionsObj["maxSolutions"].as<size_t>();
         if (!optionsObj["timeoutMs"].isUndefined()) limits.timeoutMs = optionsObj["timeoutMs"].as<double>();
         if (!optionsObj["recordTrace"].isUndefined()) limits.recordTrace = optionsObj["recordTrace"].as<bool>();
         if (!optionsObj["maxTraceSteps"].isUndefined()) limits.maxTraceSteps = optionsObj["maxTraceSteps"].as<size_t>();
     }
 
-    ARGraph<NodeLabel, EdgeLabel> patt = buildGraph(patternObj, undirected, useEdgeLabels);
-    ARGraph<NodeLabel, EdgeLabel> targ = buildGraph(targetObj, undirected, useEdgeLabels);
+    ARGraph<NodeLabel, EdgeLabel> patt = buildGraph(patternObj, undirected, useEdgeLabels, allowSelfLoops);
+    ARGraph<NodeLabel, EdgeLabel> targ = buildGraph(targetObj, undirected, useEdgeLabels, allowSelfLoops);
 
     SearchOutcome out;
     if (patt.NodeCount() == 0) {
@@ -206,9 +216,17 @@ val solveSubgraph(const val& patternObj, const val& targetObj, const val& option
             out.patternOrder.assign(sorted.begin(), sorted.end());
 
             bool edgeInduced = !induced;
-            if (algorithm == "vf3l") {
+            if (algorithm == "vf3l" || symmetryBreaking) {
+                SymmetryConstraints sym;
+                const std::vector<std::vector<nodeID_t>>* symPtr = nullptr;
+                if (symmetryBreaking) {
+                    sym = ComputeSymmetryConstraints(&patt, sorted);
+                    out.autSize = sym.aut_size_approx;
+                    if (sym.has_constraints) symPtr = &sym.sym_lt;
+                }
                 using StateL = VF3LightSubState<NodeLabel, NodeLabel, EdgeLabel, EdgeLabel>;
-                StateL s0(&patt, &targ, classPatt.data(), classTarg.data(), classesCount, sorted.data(), edgeInduced);
+                StateL s0(&patt, &targ, classPatt.data(), classTarg.data(), classesCount,
+                          sorted.data(), edgeInduced, symPtr);
                 BoundedMatcher<StateL> matcher(limits, out);
                 matcher.run(s0, patt.NodeCount());
             } else {
@@ -225,6 +243,7 @@ val solveSubgraph(const val& patternObj, const val& targetObj, const val& option
 
     val res = val::object();
     res.set("count", static_cast<double>(out.totalFound));
+    res.set("autSize", out.autSize);
     res.set("statesVisited", static_cast<double>(out.statesVisited));
     res.set("truncated", out.truncated);
     res.set("timedOut", out.timedOut);
@@ -269,9 +288,138 @@ val solveSubgraphDefault(const val& patternObj, const val& targetObj) {
     return solveSubgraph(patternObj, targetObj, val::undefined());
 }
 
+val solveNodeCover(const val& patternObj, const val& targetObj, const val& optionsObj) {
+    auto t0 = std::chrono::steady_clock::now();
+
+    bool undirected = false;
+    bool useEdgeLabels = true;
+    bool allowSelfLoops = false;
+    bool storeCompact = true;
+    size_t maxCompact = 1000;
+    double timeoutMs = 5000.0;
+
+    if (!optionsObj.isUndefined() && !optionsObj.isNull()) {
+        if (!optionsObj["undirected"].isUndefined()) undirected = optionsObj["undirected"].as<bool>();
+        if (!optionsObj["useEdgeLabels"].isUndefined()) useEdgeLabels = optionsObj["useEdgeLabels"].as<bool>();
+        if (!optionsObj["allowSelfLoops"].isUndefined()) allowSelfLoops = optionsObj["allowSelfLoops"].as<bool>();
+        if (!optionsObj["storeCompactSolutions"].isUndefined()) storeCompact = optionsObj["storeCompactSolutions"].as<bool>();
+        if (!optionsObj["maxCompactSolutions"].isUndefined()) maxCompact = optionsObj["maxCompactSolutions"].as<size_t>();
+        if (!optionsObj["timeoutMs"].isUndefined()) timeoutMs = optionsObj["timeoutMs"].as<double>();
+    }
+
+    ARGraph<NodeLabel, EdgeLabel> patt = buildGraph(patternObj, undirected, useEdgeLabels, allowSelfLoops);
+    ARGraph<NodeLabel, EdgeLabel> targ = buildGraph(targetObj, undirected, useEdgeLabels, allowSelfLoops);
+
+    auto ncr = MatchNodeCoverMonomorphism(&patt, &targ, storeCompact, maxCompact, timeoutMs);
+    double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+    val res = val::object();
+    res.set("totalCount", static_cast<double>(ncr.total_count));
+    res.set("coverMatches", static_cast<double>(ncr.cover_matches));
+    res.set("coverSize", ncr.cover_size);
+    res.set("indepSize", ncr.indep_size);
+    res.set("truncated", ncr.truncated);
+    res.set("timedOut", ncr.timed_out);
+    res.set("elapsedMs", elapsedMs);
+
+    val jsCover = val::array();
+    for (size_t i = 0; i < ncr.cover_nodes.size(); ++i) jsCover.set(i, ncr.cover_nodes[i]);
+    res.set("coverNodes", jsCover);
+
+    val jsIndep = val::array();
+    for (size_t i = 0; i < ncr.indep_nodes.size(); ++i) jsIndep.set(i, ncr.indep_nodes[i]);
+    res.set("indepNodes", jsIndep);
+
+    val jsCompact = val::array();
+    for (size_t i = 0; i < ncr.compact_solutions.size(); ++i) {
+        const auto& cs = ncr.compact_solutions[i];
+        val obj = val::object();
+        obj.set("count", static_cast<double>(cs.count));
+        val cm = val::array();
+        for (size_t j = 0; j < cs.cover_mapping.size(); ++j) {
+            val pair = val::array();
+            pair.set(0, cs.cover_mapping[j].first);
+            pair.set(1, cs.cover_mapping[j].second);
+            cm.set(j, pair);
+        }
+        obj.set("coverMapping", cm);
+        val lc = val::array();
+        for (size_t j = 0; j < cs.leaf_candidates.size(); ++j) {
+            val entry = val::object();
+            entry.set("patternNode", cs.leaf_candidates[j].first);
+            val cands = val::array();
+            for (size_t k = 0; k < cs.leaf_candidates[j].second.size(); ++k)
+                cands.set(k, cs.leaf_candidates[j].second[k]);
+            entry.set("candidates", cands);
+            lc.set(j, entry);
+        }
+        obj.set("leafCandidates", lc);
+        jsCompact.set(i, obj);
+    }
+    res.set("compactSolutions", jsCompact);
+    return res;
+}
+
+val solveNodeCoverDefault(const val& patternObj, const val& targetObj) {
+    return solveNodeCover(patternObj, targetObj, val::undefined());
+}
+
+val validateCandidatesWasm(const val& patternObj, const val& targetObj, const val& optionsObj) {
+    auto t0 = std::chrono::steady_clock::now();
+
+    bool induced = true;
+    bool undirected = false;
+    bool useEdgeLabels = true;
+    bool allowSelfLoops = false;
+    bool signalOnly = false;
+    double timeoutMs = 5000.0;
+
+    if (!optionsObj.isUndefined() && !optionsObj.isNull()) {
+        if (!optionsObj["induced"].isUndefined()) induced = optionsObj["induced"].as<bool>();
+        if (!optionsObj["undirected"].isUndefined()) undirected = optionsObj["undirected"].as<bool>();
+        if (!optionsObj["useEdgeLabels"].isUndefined()) useEdgeLabels = optionsObj["useEdgeLabels"].as<bool>();
+        if (!optionsObj["allowSelfLoops"].isUndefined()) allowSelfLoops = optionsObj["allowSelfLoops"].as<bool>();
+        if (!optionsObj["signalOnly"].isUndefined()) signalOnly = optionsObj["signalOnly"].as<bool>();
+        if (!optionsObj["timeoutMs"].isUndefined()) timeoutMs = optionsObj["timeoutMs"].as<double>();
+    }
+
+    ARGraph<NodeLabel, EdgeLabel> patt = buildGraph(patternObj, undirected, useEdgeLabels, allowSelfLoops);
+    ARGraph<NodeLabel, EdgeLabel> targ = buildGraph(targetObj, undirected, useEdgeLabels, allowSelfLoops);
+
+    auto vr = ValidateCandidates(&patt, &targ, !induced, signalOnly, timeoutMs);
+    double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+    val res = val::object();
+    res.set("solverCalls", static_cast<double>(vr.solver_calls));
+    res.set("timedOut", vr.timed_out);
+    res.set("elapsedMs", elapsedMs);
+
+    val jsSig = val::array();
+    for (size_t i = 0; i < vr.signal_nodes.size(); ++i) jsSig.set(i, vr.signal_nodes[i]);
+    res.set("signalNodes", jsSig);
+
+    val jsCands = val::array();
+    for (size_t u = 0; u < vr.candidates.size(); ++u) {
+        val arr = val::array();
+        for (size_t j = 0; j < vr.candidates[u].size(); ++j)
+            arr.set(j, vr.candidates[u][j]);
+        jsCands.set(u, arr);
+    }
+    res.set("candidates", jsCands);
+    return res;
+}
+
+val validateCandidatesDefault(const val& patternObj, const val& targetObj) {
+    return validateCandidatesWasm(patternObj, targetObj, val::undefined());
+}
+
 } // namespace
 
 EMSCRIPTEN_BINDINGS(vf3_wasm) {
     function("solveSubgraph", &solveSubgraphDefault);
     function("solveSubgraph", &solveSubgraph);
+    function("solveNodeCover", &solveNodeCoverDefault);
+    function("solveNodeCover", &solveNodeCover);
+    function("validateCandidates", &validateCandidatesDefault);
+    function("validateCandidates", &validateCandidatesWasm);
 }
