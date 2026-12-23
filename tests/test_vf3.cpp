@@ -14,6 +14,7 @@
 #include "MatchingEngine.hpp"
 #include "NodeClassifier.hpp"
 #include "ProbabilityStrategy.hpp"
+#include "SymmetryBreaker.hpp"
 #include "VF3LightSubState.hpp"
 #include "VF3NodeSorter.hpp"
 #include "VF3SubState.hpp"
@@ -497,6 +498,127 @@ void test_self_loops_and_edge_label_ordering() {
     std::cout << "[PASS] test_self_loops_and_edge_label_ordering" << std::endl;
 }
 
+// 13. Pattern symmetry breaking: Aut(G1) order, unique-orbit bijection, induced & mono, serial & parallel, large K12
+void test_symmetry_breaking() {
+    auto verify_sym = [](ARGraph<int32_t, int32_t>& patt, ARGraph<int32_t, int32_t>& targ,
+                         bool edge_induced, uint64_t expected_aut) {
+        NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+        auto cp = pc.GetClasses(), ct = tc.GetClasses();
+        uint32_t ncls = pc.CountClasses();
+        VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&targ);
+        auto ord = sorter.SortNodes(&patt);
+
+        auto sym = ComputeSymmetryConstraints(&patt, ord);
+        REQUIRE(!sym.aut_overflow);
+        REQUIRE(sym.aut_size == expected_aut);
+
+        using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
+        SL raw_s(&patt, &targ, cp.data(), ct.data(), ncls, ord.data(), edge_induced);
+        MatchingEngine<SL> raw_me(false);
+        raw_me.FindAllMatchings(raw_s);
+        size_t raw_cnt = raw_me.GetSolutionsCount();
+
+        SL sym_s(&patt, &targ, cp.data(), ct.data(), ncls, ord.data(), edge_induced, &sym.sym_lt);
+        MatchingEngine<SL> sym_me(true);
+        sym_me.FindAllMatchings(sym_s);
+        size_t sym_cnt = sym_me.GetSolutionsCount();
+        REQUIRE(sym_cnt * sym.aut_size == raw_cnt);
+
+        using SP = VF3ParallelSubState<int32_t, int32_t, int32_t, int32_t>;
+        SP sym_sp(&patt, &targ, cp.data(), ct.data(), ncls, ord.data(), edge_induced, &sym.sym_lt);
+        ParallelMatchingEngineWLS<SP> sym_mep(4, false, -1, 3, 10);
+        sym_mep.FindAllMatchings(sym_sp);
+        REQUIRE(sym_mep.GetSolutionsCount() == sym_cnt);
+    };
+
+    // (a) K5 in K11: |Aut(K5)| = 120, unique = C(11,5) = 462, raw = 55440
+    auto make_clique = [](uint32_t n) {
+        std::vector<int32_t> nl(n, 0);
+        std::vector<nodeID_t> s, d;
+        std::vector<int32_t> e;
+        for (uint32_t i = 0; i < n; ++i)
+            for (uint32_t j = 0; j < n; ++j)
+                if (i != j) { s.push_back(i); d.push_back(j); e.push_back(1); }
+        MemoryARGLoader<int32_t, int32_t> loader(nl, s, d, e);
+        return ARGraph<int32_t, int32_t>(&loader);
+    };
+    auto k5 = make_clique(5), k11 = make_clique(11);
+    verify_sym(k5, k11, false, 120);
+    verify_sym(k5, k11, true, 120);
+
+    // (b) Undirected 4-cycle C4 in 3x3 grid with diagonal chords: |Aut(C4)| = 8
+    {
+        MemoryARGLoader<int32_t, int32_t> c4_l({0, 0, 0, 0}, {0, 1, 2, 3}, {1, 2, 3, 0}, {1, 1, 1, 1}, true);
+        ARGraph<int32_t, int32_t> c4(&c4_l);
+        std::vector<nodeID_t> gs, gd;
+        for (uint32_t r = 0; r < 3; ++r) {
+            for (uint32_t c = 0; c < 3; ++c) {
+                uint32_t u = r * 3 + c;
+                if (c + 1 < 3) { gs.push_back(u); gd.push_back(u + 1); }
+                if (r + 1 < 3) { gs.push_back(u); gd.push_back(u + 3); }
+            }
+        }
+        gs.push_back(0); gd.push_back(4); // chord breaks inducedness on top-left square only
+        MemoryARGLoader<int32_t, int32_t> grid_l(std::vector<int32_t>(9, 0), gs, gd,
+                                                 std::vector<int32_t>(gs.size(), 1), true);
+        ARGraph<int32_t, int32_t> grid(&grid_l);
+        verify_sym(c4, grid, false, 8);
+        verify_sym(c4, grid, true, 8);
+    }
+
+    // (c) 4-star (center 0 -> leaves 1,2,3,4): |Aut| = 24; edge labels break part of symmetry
+    {
+        MemoryARGLoader<int32_t, int32_t> star_l({0, 0, 0, 0, 0}, {0, 0, 0, 0}, {1, 2, 3, 4}, {1, 1, 1, 1});
+        ARGraph<int32_t, int32_t> star(&star_l);
+        MemoryARGLoader<int32_t, int32_t> star_el_l({0, 0, 0, 0, 0}, {0, 0, 0, 0}, {1, 2, 3, 4}, {1, 1, 2, 2});
+        ARGraph<int32_t, int32_t> star_el(&star_el_l);
+
+        // Target: hub 0 -> 1..7 with edges 1,1,1,1,2,2,2 + chord 1->2
+        MemoryARGLoader<int32_t, int32_t> tl(
+            std::vector<int32_t>(8, 0),
+            {0, 0, 0, 0, 0, 0, 0, 1},
+            {1, 2, 3, 4, 5, 6, 7, 2},
+            {1, 1, 1, 1, 2, 2, 2, 1});
+        ARGraph<int32_t, int32_t> targ(&tl);
+        verify_sym(star, targ, false, 24);
+        verify_sym(star, targ, true, 24);
+        verify_sym(star_el, targ, false, 4); // 2! * 2!
+        verify_sym(star_el, targ, true, 4);
+    }
+
+    // (d) Hemibrain Subgraph 1 (0<->1, 0->2, 1->2): |Aut| = 2; disconnected 2 directed edges: |Aut| = 2
+    {
+        MemoryARGLoader<int32_t, int32_t> sg1_l({0, 0, 0}, {0, 1, 0, 1}, {1, 0, 2, 2}, {1, 1, 1, 1});
+        ARGraph<int32_t, int32_t> sg1(&sg1_l);
+        verify_sym(sg1, k11, false, 2);
+        verify_sym(sg1, k11, true, 2);
+
+        MemoryARGLoader<int32_t, int32_t> disc_l({0, 0, 0, 0}, {0, 2}, {1, 3}, {1, 1});
+        ARGraph<int32_t, int32_t> disc(&disc_l);
+        MemoryARGLoader<int32_t, int32_t> tl({0, 0, 0, 0, 0, 0}, {0, 2, 4, 1}, {1, 3, 5, 2}, {1, 1, 1, 1});
+        ARGraph<int32_t, int32_t> targ(&tl);
+        verify_sym(disc, targ, false, 2);
+        verify_sym(disc, targ, true, 2);
+    }
+
+    // (e) Huge automorphism group: K12 has 12! = 479,001,600 automorphisms — must finish in <50ms
+    {
+        auto k12 = make_clique(12);
+        std::vector<nodeID_t> ord(12);
+        for (uint32_t i = 0; i < 12; ++i) ord[i] = i;
+        auto sym12 = ComputeSymmetryConstraints(&k12, ord);
+        REQUIRE(!sym12.aut_overflow);
+        REQUIRE(sym12.aut_size == 479001600ULL);
+        // After transitive reduction, each vertex i>0 has exactly 1 constraint (i-1 < i)
+        REQUIRE(sym12.sym_lt[0].empty());
+        for (uint32_t i = 1; i < 12; ++i) {
+            REQUIRE(sym12.sym_lt[i].size() == 1 && sym12.sym_lt[i][0] == i - 1);
+        }
+    }
+
+    std::cout << "[PASS] test_symmetry_breaking" << std::endl;
+}
+
 int main() {
     test_stream_loaders();
     test_argraph_lazy_attr_counts();
@@ -510,6 +632,7 @@ int main() {
     test_vf3p_thread_safety_and_reset();
     test_edge_labels_and_hub_non_edge();
     test_self_loops_and_edge_label_ordering();
-    std::cout << "ALL 12 TEST SUITES PASSED!" << std::endl;
+    test_symmetry_breaking();
+    std::cout << "ALL 13 TEST SUITES PASSED!" << std::endl;
     return 0;
 }

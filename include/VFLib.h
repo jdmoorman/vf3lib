@@ -29,9 +29,11 @@ typedef vflib::Empty edge_t;
 typedef vflib::VF3SubState<data_t, data_t, edge_t, edge_t> state_t;
 #elif defined(VF3L)
 #include "VF3LightSubState.hpp"
+#include "SymmetryBreaker.hpp"
 typedef vflib::VF3LightSubState<data_t, data_t, edge_t, edge_t> state_t;
 #elif defined(VF3P)
 #include "VF3LightSubState.hpp"
+#include "SymmetryBreaker.hpp"
 #include "parallel/ParallelMatchingEngine.hpp"
 #include "parallel/ParallelMatchingEngineWLS.hpp"
 typedef vflib::VF3ParallelSubState<data_t, data_t, edge_t, edge_t> state_t;

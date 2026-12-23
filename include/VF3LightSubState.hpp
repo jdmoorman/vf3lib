@@ -32,9 +32,12 @@ namespace vflib
 			std::vector<std::vector<std::pair<nodeID_t, Edge1>>> mapped_in;
 			std::vector<uint8_t> has_self_loop;
 			std::vector<Edge1> self_loop_attr;
+			std::vector<std::vector<nodeID_t>> sym_lt;
+			bool has_sym_lt = false;
 
 			template <typename Node1>
-			VF3LightMeta(ARGraph<Node1, Edge1>* g1, const nodeID_t* order)
+			VF3LightMeta(ARGraph<Node1, Edge1>* g1, const nodeID_t* order,
+				const std::vector<std::vector<nodeID_t>>* sym_constraints = nullptr)
 				: all_preds(g1->NodeCount()),
 				  mapped_out(g1->NodeCount()),
 				  mapped_in(g1->NodeCount()),
@@ -42,6 +45,14 @@ namespace vflib
 				  self_loop_attr(g1->NodeCount())
 			{
 				const uint32_t n1 = g1->NodeCount();
+				if (sym_constraints && sym_constraints->size() == n1)
+				{
+					sym_lt = *sym_constraints;
+					for (const auto& v : sym_lt)
+					{
+						if (!v.empty()) { has_sym_lt = true; break; }
+					}
+				}
 				std::vector<uint8_t> inserted(n1, 0);
 				for (nodeID_t depth = 0; depth < n1; ++depth)
 				{
@@ -97,11 +108,12 @@ namespace vflib
 			VF3LightCoreStorage() = default;
 
 			template <typename Node1>
-			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order)
+			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order,
+				const std::vector<std::vector<nodeID_t>>* sym_lt = nullptr)
 				: core_1(new nodeID_t[g1->NodeCount()]),
 				  core_2(new nodeID_t[n2]),
 				  share_count(new int64_t(1)),
-				  meta(new VF3LightMeta<Edge1>(g1, order))
+				  meta(new VF3LightMeta<Edge1>(g1, order, sym_lt))
 			{
 				const uint32_t n1 = g1->NodeCount();
 				for (uint32_t i = 0; i < n1; ++i) core_1[i] = NULL_NODE;
@@ -154,10 +166,11 @@ namespace vflib
 			VF3LightCoreStorage() = default;
 
 			template <typename Node1>
-			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order)
+			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order,
+				const std::vector<std::vector<nodeID_t>>* sym_lt = nullptr)
 				: core_1(g1->NodeCount(), NULL_NODE),
 				  core_2(n2, NULL_NODE),
-				  meta(std::make_shared<VF3LightMeta<Edge1>>(g1, order))
+				  meta(std::make_shared<VF3LightMeta<Edge1>>(g1, order, sym_lt))
 			{}
 
 			VF3LightCoreStorage(const VF3LightCoreStorage&) = default;
@@ -217,7 +230,8 @@ namespace vflib
 
 		VF3LightSubState(ARGraph<Node1, Edge1>* ag1, ARGraph<Node2, Edge2>* ag2,
 			uint32_t* class_1, uint32_t* class_2, uint32_t nclass,
-			nodeID_t* order = nullptr, bool edgeInduced = false)
+			nodeID_t* order = nullptr, bool edgeInduced = false,
+			const std::vector<std::vector<nodeID_t>>* sym_lt = nullptr)
 			: g1(ag1),
 			  g2(ag2),
 			  n1(ag1->NodeCount()),
@@ -227,7 +241,7 @@ namespace vflib
 			  orig_core_len(0),
 			  added_node1(NULL_NODE),
 			  edgeInduced(edgeInduced),
-			  storage(ag1, ag2->NodeCount(), order),
+			  storage(ag1, ag2->NodeCount(), order, sym_lt),
 			  class_1(class_1),
 			  class_2(class_2),
 			  classes_count(nclass)
@@ -294,6 +308,13 @@ namespace vflib
 		inline uint32_t CoreLen() const { return core_len; }
 		inline bool IsGoal() const { return core_len == n1; }
 		inline bool IsDead() const { return false; }
+		inline const nodeID_t* GetCore1() const { return &storage.core_1[0]; }
+		inline const nodeID_t* GetCore2() const { return &storage.core_2[0]; }
+		inline const nodeID_t* GetOrder() const { return order; }
+		inline const std::vector<detail::PredEntry<Edge1>>& GetAllPreds(nodeID_t u) const
+		{
+			return storage.meta->all_preds[u];
+		}
 
 		inline void GetCoreSet(std::vector<std::pair<nodeID_t, nodeID_t>>& core) const
 		{
@@ -312,6 +333,21 @@ namespace vflib
 			const nodeID_t curr_n1 = order[core_len];
 			const uint32_t c = class_1[curr_n1];
 			const auto& preds = storage.meta->all_preds[curr_n1];
+
+			nodeID_t sym_lb = 0;
+			bool has_sym_lb = false;
+			if (prev_n2 == NULL_NODE && storage.meta->has_sym_lt)
+			{
+				for (nodeID_t u : storage.meta->sym_lt[curr_n1])
+				{
+					nodeID_t t = storage.core_1[u];
+					if (t != NULL_NODE && (!has_sym_lb || t > sym_lb))
+					{
+						sym_lb = t;
+						has_sym_lb = true;
+					}
+				}
+			}
 
 			if (!preds.empty())
 			{
@@ -357,6 +393,12 @@ namespace vflib
 					? g2->GetInEdgeSet(active_pred_pair)
 					: g2->GetOutEdgeSet(active_pred_pair);
 
+				if (has_sym_lb && pred_set_size > 0)
+				{
+					last_candidate_index = static_cast<uint32_t>(
+						std::upper_bound(nbrs, nbrs + pred_set_size, sym_lb) - nbrs);
+				}
+
 				if constexpr (!std::is_same_v<Edge1, Empty> || !std::is_same_v<Edge2, Empty>)
 				{
 					const Edge2* eattrs = is_in
@@ -398,7 +440,7 @@ namespace vflib
 			else
 			{
 				if (prev_n2 == NULL_NODE)
-					prev_n2 = 0;
+					prev_n2 = has_sym_lb ? (sym_lb + 1) : 0;
 				else
 					prev_n2++;
 
@@ -424,6 +466,16 @@ namespace vflib
 			assert(node2 < n2);
 			assert(storage.core_1[node1] == NULL_NODE);
 			assert(storage.core_2[node2] == NULL_NODE);
+
+			if (storage.meta->has_sym_lt)
+			{
+				for (nodeID_t u : storage.meta->sym_lt[node1])
+				{
+					nodeID_t t = storage.core_1[u];
+					if (t != NULL_NODE && node2 <= t)
+						return false;
+				}
+			}
 
 			if (!nf(g1->GetNodeAttr(node1), g2->GetNodeAttr(node2)))
 				return false;
