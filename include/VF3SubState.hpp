@@ -14,7 +14,6 @@
 #include <iostream>
 #include <vector>
 #include <ARGraph.hpp>
-#include <VF3State.hpp>
 #include <State.hpp>
 
 namespace vflib
@@ -39,9 +38,6 @@ namespace vflib
 		//Graphs to analyze
 		ARGraph<Node1, Edge1> *g1;
 		ARGraph<Node2, Edge2> *g2;
-
-		//CORE SET SIZES
-		uint32_t *core_len_c;    //Core set length for each class
 
 		nodeDir_t* dir;        //Node coming set. Direction into the terminal set.
 		nodeID_t* predecessors;  //Previous node in the ordered sequence connected to a node
@@ -81,7 +77,6 @@ namespace vflib
 		void UpdateTerminalSetSize(nodeID_t node, nodeID_t level, bool* in_1, bool* out_1, bool* inserted);
 
 	public:
-		static long long instance_count;
 		VF3SubState(ARGraph<Node1, Edge1> *g1, ARGraph<Node2, Edge2> *g2,
 			uint32_t* class_1, uint32_t* class_2, uint32_t nclass,
 			nodeID_t* order = NULL, bool edgeInduced = false);
@@ -140,7 +135,6 @@ namespace vflib
 		termout1_c = new uint32_t*[n1];
 		new1_c = new uint32_t*[n1];
 
-		core_len_c = new uint32_t[classes_count]();
 		t2both_len_c = new uint32_t[classes_count]();
 		t2in_len_c = new uint32_t[classes_count]();
 		t2out_len_c = new uint32_t[classes_count]();
@@ -203,7 +197,6 @@ namespace vflib
 		t2out_len = state.t2out_len;
 		t2both_len = state.t2both_len;
 
-		core_len_c = state.core_len_c;
 		t1both_len_c = state.t1both_len_c;
 		t2both_len_c = state.t2both_len_c;
 		t1in_len_c = state.t1in_len_c;
@@ -275,7 +268,6 @@ namespace vflib
 			delete[] t2both_len_c;
 			delete[] t2in_len_c;
 			delete[] t2out_len_c;
-			delete[] core_len_c;
 			delete[] termin2_c;
 			delete[] termout2_c;
 			delete[] new2_c;
@@ -535,6 +527,9 @@ namespace vflib
 				}
 
 				break;
+
+			case NODE_DIR_NONE:
+				break;
 			}
 
 			if (last_candidate_index >= pred_set_size)
@@ -772,7 +767,6 @@ namespace vflib
 		core_len++;
 		added_node1 = node1;
 		uint32_t node_c = class_1[node1];
-		core_len_c[node_c]++;
 
 		//Checking if node2 is not in T2_in
 		if (!in_2[node2])
@@ -916,7 +910,6 @@ namespace vflib
 			core_2[node2] = NULL_NODE;
 
 			core_len = orig_core_len;
-			core_len_c[node_c]--;
 			added_node1 = NULL_NODE;
 		}
 	}

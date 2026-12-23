@@ -1,455 +1,489 @@
-//
-//  vf3_sub_state.hpp
-//  VF2Plus
-//
-//  Created by Vincenzo Carletti on 12/11/14.
-//  Copyright (c) 2014 Vincenzo Carletti. All rights reserved.
-//
-
 #ifndef VF3LIGHT_SUB_STATE_HPP
 #define VF3LIGHT_SUB_STATE_HPP
 
-#include <cstring>
-#include <iostream>
+#include <cassert>
+#include <cstdint>
+#include <memory>
+#include <type_traits>
+#include <utility>
 #include <vector>
+
 #include <ARGraph.hpp>
-#include <VF3State.hpp>
 #include <State.hpp>
 
 namespace vflib
 {
-
-	/*----------------------------------------------------------
-	 * class VF3LightSubState
-	 * A representation of the SSR current state
-	 * See vf2_state.cc for more details.
-	 ---------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor = EqualityComparator<Node1, Node2>,
-		typename EdgeComparisonFunctor = EqualityComparator<Edge1, Edge2> >
-		class VF3LightSubState : public State
+	namespace detail
 	{
-	private:
-		//Comparison functors for nodes and edges
-		NodeComparisonFunctor nf;
-		EdgeComparisonFunctor ef;
-
-		//Graphs to analyze
-		ARGraph<Node1, Edge1> *g1;
-		ARGraph<Node2, Edge2> *g2;
-
-		std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>> *all_preds; // All mapped predecessors per pattern node
-
-		//Per-state candidate iteration cursor
-		uint32_t last_candidate_index;
-		nodeID_t active_pred_pair;
-		nodeDir_t active_pred_dir;
-
-		/* Structures for classes */
-		uint32_t *class_1;       //Classes for nodes of the first graph
-		uint32_t *class_2;       //Classes for nodes of the second graph
-		uint32_t classes_count;  //Number of classes
-
-		//PRIVATE METHODS
-		void BackTrack();
-		void ComputeFirstGraphTraversing();
-
-	public:
-		VF3LightSubState(ARGraph<Node1, Edge1> *g1, ARGraph<Node2, Edge2> *g2,
-			uint32_t* class_1, uint32_t* class_2, uint32_t nclass,
-			nodeID_t* order = NULL, bool edgeInduced = false);
-		VF3LightSubState(const VF3LightSubState &state);
-		~VF3LightSubState();
-		inline ARGraph<Node1, Edge1> *GetGraph1() const { return g1; }
-		inline ARGraph<Node2, Edge2> *GetGraph2() const { return g2; }
-		bool NextPair(nodeID_t *pn1, nodeID_t *pn2,
-			nodeID_t prev_n1 = NULL_NODE, nodeID_t prev_n2 = NULL_NODE);
-		bool IsFeasiblePair(nodeID_t n1, nodeID_t n2);
-		void AddPair(nodeID_t n1, nodeID_t n2);
-		inline bool IsGoal() const { return core_len == n1; };
-		inline bool IsDead() const { return false; };
-	};
-
-
-	/*----------------------------------------------------------
-	 * VF3LightSubState::VF3LightSubState(g1, g2)
-	 * Constructor. Makes an empty state.
-	 ---------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, EdgeComparisonFunctor>
-			::VF3LightSubState(ARGraph<Node1, Edge1> *ag1, ARGraph<Node2, Edge2> *ag2, 
-					uint32_t* class_1, uint32_t* class_2, uint32_t nclass, nodeID_t* order, bool edgeInduced)
-					:State(ag1->NodeCount(), ag2->NodeCount(), order, edgeInduced)
-	{
-		assert(class_1 != NULL && class_2 != NULL);
-
-		g1 = ag1;
-		g2 = ag2;
-		n1 = g1->NodeCount();
-		n2 = g2->NodeCount();
-		last_candidate_index = 0;
-		active_pred_pair = NULL_NODE;
-		active_pred_dir = NODE_DIR_NONE;
-
-		this->class_1 = class_1;
-		this->class_2 = class_2;
-		this->classes_count = nclass;
-
-		core_len = orig_core_len = 0;
-
-		all_preds = new std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>>(n1);
-
-		ComputeFirstGraphTraversing();
-	}
-
-
-	/*----------------------------------------------------------
-	 * VF3LightSubState::VF3LightSubState(state)
-	 * Copy constructor.
-	 ---------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, EdgeComparisonFunctor>
-			::VF3LightSubState(const VF3LightSubState &state):State(state)
-	{
-		g1 = state.g1;
-		g2 = state.g2;
-		n1 = state.n1;
-		n2 = state.n2;
-
-		class_1 = state.class_1;
-		class_2 = state.class_2;
-		classes_count = state.classes_count;
-		parent = &state;
-		used = false;
-
-		last_candidate_index = state.last_candidate_index;
-		active_pred_pair = NULL_NODE;
-		active_pred_dir = NODE_DIR_NONE;
-
-		core_len = orig_core_len = state.core_len;
-		added_node1 = NULL_NODE;
-
-		all_preds = state.all_preds;
-		// share_count is already copied and incremented by State(state)
-	}
-
-
-	/*---------------------------------------------------------------
-	 * VF3LightSubState::~VF3LightSubState()
-	 * Destructor.
-	 --------------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, EdgeComparisonFunctor>::~VF3LightSubState()
-	{
-
-		if (-- *share_count > 0)
-			BackTrack();
-
-		if (*share_count == 0)
+		template <typename Edge1>
+		struct VF3LightMeta
 		{
-			delete all_preds;
-		}
-	}
+			std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>> all_preds;
+			std::vector<std::vector<std::pair<nodeID_t, Edge1>>> mapped_out;
+			std::vector<std::vector<std::pair<nodeID_t, Edge1>>> mapped_in;
 
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		void VF3LightSubState<Node1, Node2, Edge1, Edge2, 
-			NodeComparisonFunctor, EdgeComparisonFunctor>::ComputeFirstGraphTraversing() {
-		std::vector<bool> inserted(n1, false);
-
-		/* Following the imposed node order */
-		for (nodeID_t depth = 0; depth < n1; depth++)
-		{
-			nodeID_t node = order[depth];
-			inserted[node] = true;
-
-			uint32_t in_cnt = g1->InEdgeCount(node);
-			for (uint32_t e = 0; e < in_cnt; e++)
+			template <typename Node1>
+			VF3LightMeta(ARGraph<Node1, Edge1>* g1, const nodeID_t* order)
+				: all_preds(g1->NodeCount()),
+				  mapped_out(g1->NodeCount()),
+				  mapped_in(g1->NodeCount())
 			{
-				nodeID_t other = g1->GetInEdge(node, e);
-				if (!inserted[other])
+				const uint32_t n1 = g1->NodeCount();
+				std::vector<uint8_t> inserted(n1, 0);
+				for (nodeID_t depth = 0; depth < n1; ++depth)
 				{
-					(*all_preds)[other].emplace_back(node, NODE_DIR_IN);
-				}
-			}
+					nodeID_t node = order[depth];
+					inserted[node] = 1;
 
-			uint32_t out_cnt = g1->OutEdgeCount(node);
-			for (uint32_t e = 0; e < out_cnt; e++)
-			{
-				nodeID_t other = g1->GetOutEdge(node, e);
-				if (!inserted[other])
-				{
-					(*all_preds)[other].emplace_back(node, NODE_DIR_OUT);
-				}
-			}
-		}
-	}
-
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		bool VF3LightSubState<Node1, Node2, Edge1, Edge2, 
-			NodeComparisonFunctor, EdgeComparisonFunctor>::NextPair(nodeID_t *pn1, nodeID_t *pn2, nodeID_t prev_n1, nodeID_t prev_n2)
-	{
-		const nodeID_t curr_n1 = order[core_len];
-		const uint32_t c = class_1[curr_n1];
-		const auto& preds = (*all_preds)[curr_n1];
-
-		if (!preds.empty())
-		{
-			if (prev_n2 == NULL_NODE)
-			{
-				last_candidate_index = 0;
-				if (preds.size() == 1)
-				{
-					active_pred_pair = core_1[preds[0].first];
-					active_pred_dir = preds[0].second;
-				}
-				else
-				{
-					// Dynamically choose the mapped predecessor with the smallest target neighborhood
-					uint32_t best_deg = UINT32_MAX;
-					for (const auto& pr : preds)
+					uint32_t in_cnt = g1->InEdgeCount(node);
+					for (uint32_t e = 0; e < in_cnt; ++e)
 					{
-						nodeID_t target_p = core_1[pr.first];
-						uint32_t deg = (pr.second == NODE_DIR_IN)
-							? g2->InEdgeCount(target_p)
-							: g2->OutEdgeCount(target_p);
-						if (deg < best_deg)
+						Edge1 eattr;
+						nodeID_t other = g1->GetInEdge(node, e, eattr);
+						if (!inserted[other])
 						{
-							best_deg = deg;
-							active_pred_pair = target_p;
-							active_pred_dir = pr.second;
-							if (deg == 0) break;
+							all_preds[other].emplace_back(node, NODE_DIR_IN);
+							mapped_out[other].emplace_back(node, eattr);
+						}
+					}
+
+					uint32_t out_cnt = g1->OutEdgeCount(node);
+					for (uint32_t e = 0; e < out_cnt; ++e)
+					{
+						Edge1 eattr;
+						nodeID_t other = g1->GetOutEdge(node, e, eattr);
+						if (!inserted[other])
+						{
+							all_preds[other].emplace_back(node, NODE_DIR_OUT);
+							mapped_in[other].emplace_back(node, eattr);
 						}
 					}
 				}
 			}
-			else
+		};
+
+		// Storage policy for serial backtracking (shared core arrays, zero atomic refcount per step)
+		template <typename Edge1, bool Parallel>
+		struct VF3LightCoreStorage;
+
+		template <typename Edge1>
+		struct VF3LightCoreStorage<Edge1, false>
+		{
+			using MetaPtr = const VF3LightMeta<Edge1>*;
+
+			nodeID_t* core_1 = nullptr;
+			nodeID_t* core_2 = nullptr;
+			int64_t* share_count = nullptr;
+			MetaPtr meta = nullptr;
+
+			VF3LightCoreStorage() = default;
+
+			template <typename Node1>
+			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order)
+				: core_1(new nodeID_t[g1->NodeCount()]),
+				  core_2(new nodeID_t[n2]),
+				  share_count(new int64_t(1)),
+				  meta(new VF3LightMeta<Edge1>(g1, order))
 			{
-				last_candidate_index++;
+				const uint32_t n1 = g1->NodeCount();
+				for (uint32_t i = 0; i < n1; ++i) core_1[i] = NULL_NODE;
+				for (uint32_t i = 0; i < n2; ++i) core_2[i] = NULL_NODE;
 			}
 
-			const bool is_in = (active_pred_dir == NODE_DIR_IN);
-			const uint32_t pred_set_size = is_in ? g2->InEdgeCount(active_pred_pair) : g2->OutEdgeCount(active_pred_pair);
-			const nodeID_t* nbrs = is_in ? g2->GetInEdgeSet(active_pred_pair) : g2->GetOutEdgeSet(active_pred_pair);
-			while (last_candidate_index < pred_set_size)
+			VF3LightCoreStorage(const VF3LightCoreStorage& o)
+				: core_1(o.core_1),
+				  core_2(o.core_2),
+				  share_count(o.share_count),
+				  meta(o.meta)
 			{
-				nodeID_t cand = nbrs[last_candidate_index];
-				if (core_2[cand] == NULL_NODE && class_2[cand] == c)
+				if (share_count) ++(*share_count);
+			}
+
+			VF3LightCoreStorage& operator=(const VF3LightCoreStorage&) = delete;
+
+			void Release(nodeID_t& added_node1, uint32_t& core_len, uint32_t orig_core_len)
+			{
+				if (!share_count) return;
+				if (--(*share_count) > 0)
+				{
+					if (added_node1 != NULL_NODE && orig_core_len < core_len)
+					{
+						nodeID_t node2 = core_1[added_node1];
+						core_1[added_node1] = NULL_NODE;
+						core_2[node2] = NULL_NODE;
+						core_len = orig_core_len;
+						added_node1 = NULL_NODE;
+					}
+				}
+				else
+				{
+					delete[] core_1;
+					delete[] core_2;
+					delete share_count;
+					delete meta;
+				}
+			}
+		};
+
+		// Storage policy for parallel search (owned value-copied core vectors + shared immutable metadata)
+		template <typename Edge1>
+		struct VF3LightCoreStorage<Edge1, true>
+		{
+			std::vector<nodeID_t> core_1;
+			std::vector<nodeID_t> core_2;
+			std::shared_ptr<const VF3LightMeta<Edge1>> meta;
+
+			VF3LightCoreStorage() = default;
+
+			template <typename Node1>
+			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order)
+				: core_1(g1->NodeCount(), NULL_NODE),
+				  core_2(n2, NULL_NODE),
+				  meta(std::make_shared<VF3LightMeta<Edge1>>(g1, order))
+			{}
+
+			VF3LightCoreStorage(const VF3LightCoreStorage&) = default;
+			VF3LightCoreStorage& operator=(const VF3LightCoreStorage&) = default;
+
+			void Release(nodeID_t&, uint32_t&, uint32_t) {}
+		};
+	}
+
+	/*----------------------------------------------------------
+	 * Unified VF3-Light / VF3-Parallel Subgraph Isomorphism State.
+	 * Parallel == false: shared backtracking arrays (O(1) copy/undo).
+	 * Parallel == true:  owned core vectors (thread-safe state copies).
+	 ---------------------------------------------------------*/
+	template <typename Node1, typename Node2,
+		typename Edge1, typename Edge2,
+		typename NodeComparisonFunctor = EqualityComparator<Node1, Node2>,
+		typename EdgeComparisonFunctor = EqualityComparator<Edge1, Edge2>,
+		bool Parallel = false>
+	class VF3LightSubState
+	{
+	private:
+		NodeComparisonFunctor nf;
+		EdgeComparisonFunctor ef;
+
+		ARGraph<Node1, Edge1>* g1 = nullptr;
+		ARGraph<Node2, Edge2>* g2 = nullptr;
+
+		uint32_t n1 = 0;
+		uint32_t n2 = 0;
+		const nodeID_t* order = nullptr;
+
+		uint32_t core_len = 0;
+		uint32_t orig_core_len = 0;
+		nodeID_t added_node1 = NULL_NODE;
+		bool edgeInduced = false;
+
+		detail::VF3LightCoreStorage<Edge1, Parallel> storage;
+
+		// Per-state candidate iteration cursor
+		uint32_t last_candidate_index = 0;
+		nodeID_t active_pred_pair = NULL_NODE;
+		nodeDir_t active_pred_dir = NODE_DIR_NONE;
+
+		uint32_t* class_1 = nullptr;
+		uint32_t* class_2 = nullptr;
+		uint32_t classes_count = 0;
+
+		static inline uint32_t bitWidth(uint32_t x)
+		{
+			return 32u - static_cast<uint32_t>(__builtin_clz(x));
+		}
+
+	public:
+		VF3LightSubState() = default;
+
+		VF3LightSubState(ARGraph<Node1, Edge1>* ag1, ARGraph<Node2, Edge2>* ag2,
+			uint32_t* class_1, uint32_t* class_2, uint32_t nclass,
+			nodeID_t* order = nullptr, bool edgeInduced = false)
+			: g1(ag1),
+			  g2(ag2),
+			  n1(ag1->NodeCount()),
+			  n2(ag2->NodeCount()),
+			  order(order),
+			  core_len(0),
+			  orig_core_len(0),
+			  added_node1(NULL_NODE),
+			  edgeInduced(edgeInduced),
+			  storage(ag1, ag2->NodeCount(), order),
+			  class_1(class_1),
+			  class_2(class_2),
+			  classes_count(nclass)
+		{
+			assert(class_1 != nullptr && class_2 != nullptr);
+		}
+
+		VF3LightSubState(const VF3LightSubState& state)
+			: nf(state.nf),
+			  ef(state.ef),
+			  g1(state.g1),
+			  g2(state.g2),
+			  n1(state.n1),
+			  n2(state.n2),
+			  order(state.order),
+			  core_len(state.core_len),
+			  orig_core_len(state.core_len),
+			  added_node1(NULL_NODE),
+			  edgeInduced(state.edgeInduced),
+			  storage(state.storage),
+			  last_candidate_index(state.last_candidate_index),
+			  active_pred_pair(NULL_NODE),
+			  active_pred_dir(NODE_DIR_NONE),
+			  class_1(state.class_1),
+			  class_2(state.class_2),
+			  classes_count(state.classes_count)
+		{}
+
+		template <bool P = Parallel, typename std::enable_if<P, int>::type = 0>
+		VF3LightSubState& operator=(const VF3LightSubState& state)
+		{
+			if (this != &state)
+			{
+				nf = state.nf;
+				ef = state.ef;
+				g1 = state.g1;
+				g2 = state.g2;
+				n1 = state.n1;
+				n2 = state.n2;
+				order = state.order;
+				core_len = orig_core_len = state.core_len;
+				added_node1 = NULL_NODE;
+				edgeInduced = state.edgeInduced;
+				storage = state.storage;
+				last_candidate_index = state.last_candidate_index;
+				active_pred_pair = NULL_NODE;
+				active_pred_dir = NODE_DIR_NONE;
+				class_1 = state.class_1;
+				class_2 = state.class_2;
+				classes_count = state.classes_count;
+			}
+			return *this;
+		}
+
+		~VF3LightSubState()
+		{
+			storage.Release(added_node1, core_len, orig_core_len);
+		}
+
+		inline ARGraph<Node1, Edge1>* GetGraph1() const { return g1; }
+		inline ARGraph<Node2, Edge2>* GetGraph2() const { return g2; }
+		inline uint32_t CoreLen() const { return core_len; }
+		inline bool IsGoal() const { return core_len == n1; }
+		inline bool IsDead() const { return false; }
+
+		inline void GetCoreSet(std::vector<std::pair<nodeID_t, nodeID_t>>& core) const
+		{
+			core.resize(n1);
+			for (uint32_t i = 0; i < n1; ++i)
+			{
+				if (storage.core_1[i] != NULL_NODE)
+					core[i] = std::pair<nodeID_t, nodeID_t>(i, storage.core_1[i]);
+			}
+		}
+
+		bool NextPair(nodeID_t* pn1, nodeID_t* pn2,
+			nodeID_t prev_n1 = NULL_NODE, nodeID_t prev_n2 = NULL_NODE)
+		{
+			(void)prev_n1;
+			const nodeID_t curr_n1 = order[core_len];
+			const uint32_t c = class_1[curr_n1];
+			const auto& preds = storage.meta->all_preds[curr_n1];
+
+			if (!preds.empty())
+			{
+				if (prev_n2 == NULL_NODE)
+				{
+					last_candidate_index = 0;
+					if (preds.size() == 1)
+					{
+						active_pred_pair = storage.core_1[preds[0].first];
+						active_pred_dir = preds[0].second;
+					}
+					else
+					{
+						uint32_t best_deg = UINT32_MAX;
+						for (const auto& pr : preds)
+						{
+							nodeID_t target_p = storage.core_1[pr.first];
+							uint32_t deg = (pr.second == NODE_DIR_IN)
+								? g2->InEdgeCount(target_p)
+								: g2->OutEdgeCount(target_p);
+							if (deg < best_deg)
+							{
+								best_deg = deg;
+								active_pred_pair = target_p;
+								active_pred_dir = pr.second;
+								if (deg == 0) break;
+							}
+						}
+					}
+				}
+				else
+				{
+					last_candidate_index++;
+				}
+
+				const bool is_in = (active_pred_dir == NODE_DIR_IN);
+				const uint32_t pred_set_size = is_in
+					? g2->InEdgeCount(active_pred_pair)
+					: g2->OutEdgeCount(active_pred_pair);
+				const nodeID_t* nbrs = is_in
+					? g2->GetInEdgeSet(active_pred_pair)
+					: g2->GetOutEdgeSet(active_pred_pair);
+
+				while (last_candidate_index < pred_set_size)
+				{
+					nodeID_t cand = nbrs[last_candidate_index];
+					if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
+					{
+						*pn1 = curr_n1;
+						*pn2 = cand;
+						return true;
+					}
+					last_candidate_index++;
+				}
+				return false;
+			}
+			else
+			{
+				if (prev_n2 == NULL_NODE)
+					prev_n2 = 0;
+				else
+					prev_n2++;
+
+				while (prev_n2 < n2 &&
+					(storage.core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c))
+				{
+					prev_n2++;
+				}
+
+				if (prev_n2 < n2)
 				{
 					*pn1 = curr_n1;
-					*pn2 = cand;
+					*pn2 = prev_n2;
 					return true;
 				}
-				last_candidate_index++;
+				return false;
 			}
-			return false;
 		}
-		else
+
+		bool IsFeasiblePair(nodeID_t node1, nodeID_t node2)
 		{
-			if (prev_n2 == NULL_NODE)
-				prev_n2 = 0;
-			else
-				prev_n2++;
+			assert(node1 < n1);
+			assert(node2 < n2);
+			assert(storage.core_1[node1] == NULL_NODE);
+			assert(storage.core_2[node2] == NULL_NODE);
 
-			while (prev_n2 < n2 &&
-				(core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c))
+			if (!nf(g1->GetNodeAttr(node1), g2->GetNodeAttr(node2)))
+				return false;
+
+			if (g1->InEdgeCount(node1) > g2->InEdgeCount(node2)
+				|| g1->OutEdgeCount(node1) > g2->OutEdgeCount(node2))
+				return false;
+
+			Edge2 eattr2;
+
+			// Verify required out-edges to already-mapped pattern predecessors
+			const auto& m_out = storage.meta->mapped_out[node1];
+			for (const auto& pr : m_out)
 			{
-				prev_n2++;
-			}
-
-			if (prev_n2 < n2)
-			{
-				*pn1 = curr_n1;
-				*pn2 = prev_n2;
-				return true;
-			}
-			return false;
-		}
-	}
-
-
-	/*---------------------------------------------------------------
-	 * bool VF3LightSubState::IsFeasiblePair(node1, node2)
-	 * Returns true if (node1, node2) can be added to the state
-	 --------------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		bool VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, 
-			EdgeComparisonFunctor>::IsFeasiblePair(nodeID_t node1, nodeID_t node2)
-	{
-		assert(node1 < n1);
-		assert(node2 < n2);
-		assert(core_1[node1] == NULL_NODE);
-		assert(core_2[node2] == NULL_NODE);
-
-		if (!nf(g1->GetNodeAttr(node1), g2->GetNodeAttr(node2)))
-			return false;
-
-		if (g1->InEdgeCount(node1) > g2->InEdgeCount(node2)
-			|| g1->OutEdgeCount(node1) > g2->OutEdgeCount(node2))
-			return false;
-
-		uint32_t i, other1, other2;
-		Edge1 eattr1;
-		Edge2 eattr2;
-
-		// Check the 'out' edges of node1
-		const uint32_t out1 = g1->OutEdgeCount(node1);
-		for (i = 0; i < out1; i++)
-		{
-			other1 = g1->GetOutEdge(node1, i, eattr1);
-			if (core_1[other1] != NULL_NODE)
-			{
-				other2 = core_1[other1];
-				if (!g2->HasEdge(node2, other2, eattr2) ||
-					!ef(eattr1, eattr2))
+				Edge1 eattr1 = pr.second;
+				if (!g2->HasEdge(node2, storage.core_1[pr.first], eattr2) || !ef(eattr1, eattr2))
 					return false;
 			}
-		}
 
-		// Check the 'in' edges of node1
-		const uint32_t in1 = g1->InEdgeCount(node1);
-		for (i = 0; i < in1; i++)
-		{
-			other1 = g1->GetInEdge(node1, i, eattr1);
-			if (core_1[other1] != NULL_NODE)
+			// Verify required in-edges from already-mapped pattern predecessors
+			const auto& m_in = storage.meta->mapped_in[node1];
+			for (const auto& pr : m_in)
 			{
-				other2 = core_1[other1];
-				if (!g2->HasEdge(other2, node2, eattr2) ||
-					!ef(eattr1, eattr2))
+				Edge1 eattr1 = pr.second;
+				if (!g2->HasEdge(storage.core_1[pr.first], node2, eattr2) || !ef(eattr1, eattr2))
 					return false;
 			}
-		}
 
-		// Check node-induced non-edge constraints against already-mapped vertices
-		if (!edgeInduced)
-		{
-			const uint32_t out2 = g2->OutEdgeCount(node2);
-			if (out2 > 4 * core_len)
+			// Verify node-induced non-edge constraints against already-mapped vertices.
+			// Because all required edges above were verified, node2 has no forbidden edges to
+			// mapped vertices iff its mapped out/in counts equal m_out.size() / m_in.size().
+			if (!edgeInduced)
 			{
-				// Core-side check: O(core_len * log(out2)) instead of O(out2) on hubs
-				for (i = 0; i < core_len; i++)
+				const uint32_t out_req = static_cast<uint32_t>(m_out.size());
+				if (out_req < core_len)
 				{
-					other1 = order[i];
-					if (!g1->HasEdge(node1, other1) && g2->HasEdge(node2, core_1[other1]))
-						return false;
-				}
-			}
-			else
-			{
-				const nodeID_t* out2_nbrs = g2->GetOutEdgeSet(node2);
-				for (i = 0; i < out2; i++)
-				{
-					other2 = out2_nbrs[i];
-					if (core_2[other2] != NULL_NODE)
+					const uint32_t out2 = g2->OutEdgeCount(node2);
+					if (out2 > 0 && out2 > (core_len - out_req) * bitWidth(out2))
 					{
-						other1 = core_2[other2];
-						if (!g1->HasEdge(node1, other1))
-							return false;
+						for (uint32_t i = 0; i < core_len; ++i)
+						{
+							nodeID_t other1 = order[i];
+							if (!g1->HasEdge(node1, other1) && g2->HasEdge(node2, storage.core_1[other1]))
+								return false;
+						}
+					}
+					else
+					{
+						uint32_t mapped_cnt = 0;
+						const nodeID_t* out2_nbrs = g2->GetOutEdgeSet(node2);
+						for (uint32_t i = 0; i < out2; ++i)
+						{
+							if (storage.core_2[out2_nbrs[i]] != NULL_NODE && ++mapped_cnt > out_req)
+								return false;
+						}
+					}
+				}
+
+				const uint32_t in_req = static_cast<uint32_t>(m_in.size());
+				if (in_req < core_len)
+				{
+					const uint32_t in2 = g2->InEdgeCount(node2);
+					if (in2 > 0 && in2 > (core_len - in_req) * bitWidth(in2))
+					{
+						for (uint32_t i = 0; i < core_len; ++i)
+						{
+							nodeID_t other1 = order[i];
+							if (!g1->HasEdge(other1, node1) && g2->HasEdge(storage.core_1[other1], node2))
+								return false;
+						}
+					}
+					else
+					{
+						uint32_t mapped_cnt = 0;
+						const nodeID_t* in2_nbrs = g2->GetInEdgeSet(node2);
+						for (uint32_t i = 0; i < in2; ++i)
+						{
+							if (storage.core_2[in2_nbrs[i]] != NULL_NODE && ++mapped_cnt > in_req)
+								return false;
+						}
 					}
 				}
 			}
 
-			const uint32_t in2 = g2->InEdgeCount(node2);
-			if (in2 > 4 * core_len)
-			{
-				for (i = 0; i < core_len; i++)
-				{
-					other1 = order[i];
-					if (!g1->HasEdge(other1, node1) && g2->HasEdge(core_1[other1], node2))
-						return false;
-				}
-			}
-			else
-			{
-				const nodeID_t* in2_nbrs = g2->GetInEdgeSet(node2);
-				for (i = 0; i < in2; i++)
-				{
-					other2 = in2_nbrs[i];
-					if (core_2[other2] != NULL_NODE)
-					{
-						other1 = core_2[other2];
-						if (!g1->HasEdge(other1, node1))
-							return false;
-					}
-				}
-			}
+			return true;
 		}
 
-		return true;
-	}
-
-
-
-	/*--------------------------------------------------------------
-	 * void VF3LightSubState::AddPair(node1, node2)
-	 * Adds a pair to the Core set of the state.
-	 * Precondition: the pair must be feasible
-	 -------------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		void VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, 
-			EdgeComparisonFunctor>::AddPair(nodeID_t node1, nodeID_t node2)
-	{
-
-		/*std::cout<<"\nAP:";
-		print_core(core_1,core_2,n1);
-		std::cout<<" <- "<< node1 <<":"<< node2;*/
-
-		assert(node1 < n1);
-		assert(node2 < n2);
-		assert(core_len < n1);
-		assert(core_len < n2);
-		assert(class_1[node1] == class_2[node2]);
-
-		//Updating the core length
-		core_len++;
-		added_node1 = node1;
-
-		//Inserting nodes into the core set
-		core_1[node1] = node2;
-		core_2[node2] = node1;
-
-	}
-
-	/*----------------------------------------------------------------
-	 * Undoes the changes to the shared vectors made by the
-	 * current state. Assumes that at most one AddPair has been
-	 * performed.
-	 ----------------------------------------------------------------*/
-	template <typename Node1, typename Node2,
-		typename Edge1, typename Edge2,
-		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
-		void VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, EdgeComparisonFunctor>::BackTrack()
-	{
-
-		/*std::cout<<"\nBT:";
-		 print_core(core_1,core_2,n1);
-		 std::cout<<" -> "<< added_node1 <<":"<< core_1[added_node1];*/
-
-		assert(core_len - orig_core_len <= 1);
-		if (added_node1 != NULL_NODE && orig_core_len < core_len)
+		void AddPair(nodeID_t node1, nodeID_t node2)
 		{
-			nodeID_t node2 = core_1[added_node1];
-			core_1[added_node1] = NULL_NODE;
-			core_2[node2] = NULL_NODE;
-			core_len = orig_core_len;
-			added_node1 = NULL_NODE;
-		}
-	}
+			assert(node1 < n1);
+			assert(node2 < n2);
+			assert(core_len < n1);
+			assert(core_len < n2);
+			assert(class_1[node1] == class_2[node2]);
 
+			core_len++;
+			added_node1 = node1;
+			storage.core_1[node1] = node2;
+			storage.core_2[node2] = node1;
+		}
+	};
+
+	template <typename Node1, typename Node2,
+		typename Edge1, typename Edge2,
+		typename NodeComparisonFunctor = EqualityComparator<Node1, Node2>,
+		typename EdgeComparisonFunctor = EqualityComparator<Edge1, Edge2>>
+	using VF3ParallelSubState = VF3LightSubState<
+		Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, EdgeComparisonFunctor, true>;
 }
 
 #endif
