@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <limits>
 #include <map>
+#include <set>
 #include <vector>
 
 #include <Error.hpp>
@@ -147,12 +148,13 @@ namespace vflib
 		typedef std::vector<Node> NodeAttrVector;
 
 		uint32_t n;                               /**<number of nodes  */
-		uint32_t n_attr_count;					  /**<number of different node attributes */
-		uint32_t e_attr_count;					  /**<number of different edge attributes */
+		mutable uint32_t n_attr_count;			  /**<number of different node attributes (lazily cached) */
+		mutable uint32_t e_attr_count;			  /**<number of different edge attributes (lazily cached) */
+		mutable bool n_attr_counted;
+		mutable bool e_attr_counted;
 		uint32_t e_count;						  /**<number of edges */
 		uint32_t e_out_count;					  /**<total number of out edges */
 		uint32_t e_in_count;					  /**<total number of in edges */
-		uint32_t node_label_count;				  /**<number of nodes labels */
 		uint32_t max_deg_in;                      /**<max in degree over all the nodes*/
 		uint32_t max_deg_out;                     /**<max out degree over all the nodes */
 		uint32_t max_degree;                      /**<max degree over all the nodes */
@@ -213,13 +215,69 @@ namespace vflib
 		* @brief Number of different node attibute in the graph
 		* @returns Number of different node attibute
 		*/
-		uint32_t NodeAttrCount() const { return n_attr_count; }
+		uint32_t NodeAttrCount() const
+		{
+			if (!n_attr_counted)
+			{
+				std::set<Node> seen(attr.begin(), attr.end());
+				n_attr_count = static_cast<uint32_t>(seen.size());
+				n_attr_counted = true;
+			}
+			return n_attr_count;
+		}
 
 		/**
 		* @brief Number of different edge attibute in the graph
 		* @returns Number of different edge attibute
 		*/
-		uint32_t EdgeAttrCount() const { return e_attr_count; }
+		uint32_t EdgeAttrCount() const
+		{
+			if (!e_attr_counted)
+			{
+				std::set<Edge> seen(out_attr.begin(), out_attr.end());
+				e_attr_count = static_cast<uint32_t>(seen.size());
+				e_attr_counted = true;
+			}
+			return e_attr_count;
+		}
+
+		/**
+		* @brief Early-exit check for whether the graph has at least k distinct node attributes.
+		*/
+		bool HasAtLeastNodeAttrs(uint32_t k) const
+		{
+			if (k == 0) return true;
+			if (k == 1) return !attr.empty();
+			if (n_attr_counted) return n_attr_count >= k;
+			std::set<Node> seen;
+			for (const auto& v : attr)
+			{
+				seen.insert(v);
+				if (seen.size() >= k) return true;
+			}
+			n_attr_count = static_cast<uint32_t>(seen.size());
+			n_attr_counted = true;
+			return false;
+		}
+
+		/**
+		* @brief Early-exit check for whether the graph has at least k distinct edge attributes.
+		*/
+		bool HasAtLeastEdgeAttrs(uint32_t k) const
+		{
+			if (k == 0) return true;
+			if (k == 1) return !out_attr.empty();
+			if (e_attr_counted) return e_attr_count >= k;
+			std::set<Edge> seen;
+			for (const auto& v : out_attr)
+			{
+				seen.insert(v);
+				if (seen.size() >= k) return true;
+			}
+			e_attr_count = static_cast<uint32_t>(seen.size());
+			e_attr_counted = true;
+			return false;
+		}
 
 		void VisitInEdges(nodeID_t node, edge_visitor vis, param_type param);
 		void VisitOutEdges(nodeID_t node, edge_visitor vis, param_type param);
@@ -501,6 +559,7 @@ namespace vflib
 	{
 		assert(i < n);
 		attr[i] = new_attr;
+		n_attr_counted = false;
 	}
 
 	/**
@@ -563,6 +622,8 @@ namespace vflib
 
 		if (GetInNodeIndex(n1, n2, c))
 			in_attr[in_off[n2] + c] = new_attr;
+
+		e_attr_counted = false;
 	}
 
 	/**
@@ -629,21 +690,14 @@ namespace vflib
 		e_in_count = 0;
 		n_attr_count = 0;
 		e_attr_count = 0;
+		n_attr_counted = false;
+		e_attr_counted = false;
 		max_deg_in = max_deg_out = max_degree = 0;
-
-		std::map<Node, bool> attributemap;
-		std::map<Edge, bool> e_attributemap;
 
 		// Pass 1: node attributes
 		for (uint32_t i = 0; i < n; ++i)
 		{
-			Node attribute = loader->GetNodeAttr(i);
-			attr[i] = attribute;
-			if (!attributemap.count(attribute))
-			{
-				attributemap[attribute] = true;
-				n_attr_count++;
-			}
+			attr[i] = loader->GetNodeAttr(i);
 		}
 
 		// Pass 2: out-degrees & CSR offsets
@@ -671,11 +725,6 @@ namespace vflib
 				out_nbr[start + j] = n2;
 				out_attr[start + j] = eattr;
 				in_deg[n2]++;
-				if (!e_attributemap.count(eattr))
-				{
-					e_attributemap[eattr] = true;
-					e_attr_count++;
-				}
 			}
 		}
 

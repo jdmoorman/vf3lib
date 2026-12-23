@@ -53,8 +53,8 @@ class FastCheck
                 (g1->OutMaxDegree() > g2->OutMaxDegree()) ||
                 (g1->InMaxDegree() > g2->InMaxDegree()) ||
                 //Labels
-                (g1->NodeAttrCount() > g2->NodeAttrCount()) ||
-                (g1->EdgeAttrCount() > g2->EdgeAttrCount()) )
+                (!g2->HasAtLeastNodeAttrs(g1->NodeAttrCount())) ||
+                (!g2->HasAtLeastEdgeAttrs(g1->EdgeAttrCount())) )
             {
                 return false;
             }

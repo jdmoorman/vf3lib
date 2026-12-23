@@ -39,13 +39,7 @@ namespace vflib
 		ARGraph<Node1, Edge1> *g1;
 		ARGraph<Node2, Edge2> *g2;
 
-		//CORE SET SIZES
-		uint32_t *core_len_c;    //Core set length for each class
-
-		nodeDir_t* dir;        //Node coming set. Direction into the terminal set.
-		nodeID_t* predecessors;  //Previous node in the ordered sequence connected to a node
 		std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>> *all_preds; // All mapped predecessors per pattern node
-		std::vector<std::vector<nodeID_t>> *class_nodes; // Target nodes grouped by class (when classes_count > 1)
 
 		//Per-state candidate iteration cursor
 		uint32_t last_candidate_index;
@@ -62,7 +56,6 @@ namespace vflib
 		void ComputeFirstGraphTraversing();
 
 	public:
-		static long long instance_count;
 		VF3LightSubState(ARGraph<Node1, Edge1> *g1, ARGraph<Node2, Edge2> *g2,
 			uint32_t* class_1, uint32_t* class_2, uint32_t nclass,
 			nodeID_t* order = NULL, bool edgeInduced = false);
@@ -107,35 +100,9 @@ namespace vflib
 
 		core_len = orig_core_len = 0;
 
-		core_len_c = new uint32_t[classes_count]();
-
-		dir = new nodeDir_t[n1];
-		predecessors = new nodeID_t[n1];
 		all_preds = new std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>>(n1);
-		class_nodes = nullptr;
 
 		ComputeFirstGraphTraversing();
-
-		if (classes_count > 1)
-		{
-			uint32_t num_roots = 0;
-			for (nodeID_t u = 0; u < n1; ++u)
-			{
-				if ((*all_preds)[u].empty())
-					++num_roots;
-			}
-			// Only pre-bucket target classes for disconnected patterns (multiple root scans);
-			// for connected patterns the single depth-0 scan already visits class_2 once in O(N).
-			if (num_roots > 1)
-			{
-				class_nodes = new std::vector<std::vector<nodeID_t>>(classes_count);
-				for (nodeID_t v = 0; v < n2; ++v)
-				{
-					if (class_2[v] < classes_count)
-						(*class_nodes)[class_2[v]].push_back(v);
-				}
-			}
-		}
 	}
 
 
@@ -165,13 +132,9 @@ namespace vflib
 		active_pred_dir = NODE_DIR_NONE;
 
 		core_len = orig_core_len = state.core_len;
-		core_len_c = state.core_len_c;
 		added_node1 = NULL_NODE;
 
-		dir = state.dir;
-		predecessors = state.predecessors;
 		all_preds = state.all_preds;
-		class_nodes = state.class_nodes;
 		// share_count is already copied and incremented by State(state)
 	}
 
@@ -191,11 +154,7 @@ namespace vflib
 
 		if (*share_count == 0)
 		{
-			delete[] dir;
-			delete[] predecessors;
-			delete[] core_len_c;
 			delete all_preds;
-			delete class_nodes;
 		}
 	}
 
@@ -204,21 +163,12 @@ namespace vflib
 		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 		void VF3LightSubState<Node1, Node2, Edge1, Edge2, 
 			NodeComparisonFunctor, EdgeComparisonFunctor>::ComputeFirstGraphTraversing() {
-		nodeID_t depth, i;
-		nodeID_t node;
-
 		std::vector<bool> inserted(n1, false);
 
-		for (i = 0; i < n1; i++)
-		{
-			dir[i] = NODE_DIR_NONE;
-			predecessors[i] = NULL_NODE;
-		}
-
 		/* Following the imposed node order */
-		for (depth = 0; depth < n1; depth++)
+		for (nodeID_t depth = 0; depth < n1; depth++)
 		{
-			node = order[depth];
+			nodeID_t node = order[depth];
 			inserted[node] = true;
 
 			uint32_t in_cnt = g1->InEdgeCount(node);
@@ -228,11 +178,6 @@ namespace vflib
 				if (!inserted[other])
 				{
 					(*all_preds)[other].emplace_back(node, NODE_DIR_IN);
-					if (predecessors[other] == NULL_NODE)
-					{
-						dir[other] = NODE_DIR_IN;
-						predecessors[other] = node;
-					}
 				}
 			}
 
@@ -243,11 +188,6 @@ namespace vflib
 				if (!inserted[other])
 				{
 					(*all_preds)[other].emplace_back(node, NODE_DIR_OUT);
-					if (predecessors[other] == NULL_NODE)
-					{
-						predecessors[other] = node;
-						dir[other] = NODE_DIR_OUT;
-					}
 				}
 			}
 		}
@@ -298,54 +238,13 @@ namespace vflib
 				last_candidate_index++;
 			}
 
-			if (active_pred_dir == NODE_DIR_IN)
+			const bool is_in = (active_pred_dir == NODE_DIR_IN);
+			const uint32_t pred_set_size = is_in ? g2->InEdgeCount(active_pred_pair) : g2->OutEdgeCount(active_pred_pair);
+			const nodeID_t* nbrs = is_in ? g2->GetInEdgeSet(active_pred_pair) : g2->GetOutEdgeSet(active_pred_pair);
+			while (last_candidate_index < pred_set_size)
 			{
-				const uint32_t pred_set_size = g2->InEdgeCount(active_pred_pair);
-				const nodeID_t* nbrs = g2->GetInEdgeSet(active_pred_pair);
-				while (last_candidate_index < pred_set_size)
-				{
-					nodeID_t cand = nbrs[last_candidate_index];
-					if (core_2[cand] == NULL_NODE && class_2[cand] == c)
-					{
-						*pn1 = curr_n1;
-						*pn2 = cand;
-						return true;
-					}
-					last_candidate_index++;
-				}
-				return false;
-			}
-			else
-			{
-				const uint32_t pred_set_size = g2->OutEdgeCount(active_pred_pair);
-				const nodeID_t* nbrs = g2->GetOutEdgeSet(active_pred_pair);
-				while (last_candidate_index < pred_set_size)
-				{
-					nodeID_t cand = nbrs[last_candidate_index];
-					if (core_2[cand] == NULL_NODE && class_2[cand] == c)
-					{
-						*pn1 = curr_n1;
-						*pn2 = cand;
-						return true;
-					}
-					last_candidate_index++;
-				}
-				return false;
-			}
-		}
-		else if (class_nodes != nullptr)
-		{
-			if (prev_n2 == NULL_NODE)
-				last_candidate_index = 0;
-			else
-				last_candidate_index++;
-
-			const auto& bucket = (*class_nodes)[c];
-			const uint32_t bsz = static_cast<uint32_t>(bucket.size());
-			while (last_candidate_index < bsz)
-			{
-				nodeID_t cand = bucket[last_candidate_index];
-				if (core_2[cand] == NULL_NODE)
+				nodeID_t cand = nbrs[last_candidate_index];
+				if (core_2[cand] == NULL_NODE && class_2[cand] == c)
 				{
 					*pn1 = curr_n1;
 					*pn2 = cand;
@@ -518,8 +417,6 @@ namespace vflib
 		//Updating the core length
 		core_len++;
 		added_node1 = node1;
-		int32_t node_c = class_1[node1];
-		core_len_c[node_c]++;
 
 		//Inserting nodes into the core set
 		core_1[node1] = node2;
@@ -543,23 +440,13 @@ namespace vflib
 		 std::cout<<" -> "<< added_node1 <<":"<< core_1[added_node1];*/
 
 		assert(core_len - orig_core_len <= 1);
-		if (added_node1 != NULL_NODE)
+		if (added_node1 != NULL_NODE && orig_core_len < core_len)
 		{
-			int32_t other_c = 0;
-			int32_t node_c = class_1[added_node1];
-
-			if (orig_core_len < core_len)
-			{
-				int32_t i, node2;
-				node2 = core_1[added_node1];
-
-				core_1[added_node1] = NULL_NODE;
-				core_2[node2] = NULL_NODE;
-
-				core_len = orig_core_len;
-				core_len_c[node_c]--;
-				added_node1 = NULL_NODE;
-			}
+			nodeID_t node2 = core_1[added_node1];
+			core_1[added_node1] = NULL_NODE;
+			core_2[node2] = NULL_NODE;
+			core_len = orig_core_len;
+			added_node1 = NULL_NODE;
 		}
 	}
 
