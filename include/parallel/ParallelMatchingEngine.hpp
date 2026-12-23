@@ -142,7 +142,7 @@ protected:
 				gettimeofday(&(this->fist_solution_time),NULL);
 			}
 
-			solCount++;
+			solCount.fetch_add(1, std::memory_order_relaxed);
 			if(storeSolutions || visit)
 			{
 				std::lock_guard<std::mutex> lock(solutionMutex);

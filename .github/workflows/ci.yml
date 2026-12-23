@@ -17,6 +17,8 @@ jobs:
         run: CXX=${{ matrix.cxx }} make all edge-labeled
       - name: Run ASan/UBSan regression tests
         run: CXX=${{ matrix.cxx }} make test
+      - name: Run performance benchmark suite
+        run: CXX=${{ matrix.cxx }} make bench
 
   wasm-build-test:
     runs-on: ubuntu-latest
@@ -27,3 +29,5 @@ jobs:
         run: bash wasm/build.sh
       - name: Run Node.js WASM regression tests
         run: node wasm/test_wasm.mjs
+      - name: Run WASM benchmark suite
+        run: node benchmarks/bench_wasm.mjs

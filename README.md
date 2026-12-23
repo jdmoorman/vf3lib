@@ -21,6 +21,7 @@ This maintained fork of `MiviaLab/vf3lib` adds:
 - **Edge-labeled CLI targets:** `make edge-labeled` builds `bin/vf3_el`, `bin/vf3l_el`, and `bin/vf3p_el` (`-DVF3_EDGE_LABELS`).
 - **In-memory loader (`include/loaders/MemoryARGLoader.hpp`):** zero-text-parsing vector-backed `ARGLoader` for C++ and WebAssembly callers.
 - **ASan/UBSan regression test suite:** `make test` (supports `CXX=g++` and `CXX=clang++`).
+- **Performance & regression benchmarks:** `make bench` (supports `--json out.json` and `--compare baseline.json --threshold 1.25` to fail on regressions) and `make bench-wasm` for native vs. WebAssembly timing.
 - **WebAssembly (Emscripten) build (`wasm/`):**
   ```bash
   bash wasm/build.sh

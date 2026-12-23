@@ -175,7 +175,7 @@ namespace vflib
 				trace->SetGoal();
 				#endif
 
-				solCount++;
+				solCount.store(solCount.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 				if(storeSolutions)
 				{
 					MatchingSolution sol;
@@ -271,10 +271,11 @@ namespace vflib
 				trace->SetGoal();
 				#endif
 
-				if(!solCount)
+				size_t prev = solCount.load(std::memory_order_relaxed);
+				if(!prev)
 					gettimeofday(&fist_solution_time, NULL);
 
-				solCount++;
+				solCount.store(prev + 1, std::memory_order_relaxed);
 				if(storeSolutions)
 				{
 					MatchingSolution sol;
