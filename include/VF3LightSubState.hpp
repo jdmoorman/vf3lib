@@ -101,7 +101,7 @@ namespace vflib
 			using MetaPtr = const VF3LightMeta<Edge1>*;
 
 			nodeID_t* core_1 = nullptr;
-			nodeID_t* core_2 = nullptr;
+			uint64_t* used_2 = nullptr;
 			int64_t* share_count = nullptr;
 			MetaPtr meta = nullptr;
 
@@ -111,18 +111,17 @@ namespace vflib
 			VF3LightCoreStorage(ARGraph<Node1, Edge1>* g1, uint32_t n2, const nodeID_t* order,
 				const std::vector<std::vector<nodeID_t>>* sym_lt = nullptr)
 				: core_1(new nodeID_t[g1->NodeCount()]),
-				  core_2(new nodeID_t[n2]),
+				  used_2(new uint64_t[(n2 + 63u) >> 6]()),
 				  share_count(new int64_t(1)),
 				  meta(new VF3LightMeta<Edge1>(g1, order, sym_lt))
 			{
 				const uint32_t n1 = g1->NodeCount();
 				for (uint32_t i = 0; i < n1; ++i) core_1[i] = NULL_NODE;
-				for (uint32_t i = 0; i < n2; ++i) core_2[i] = NULL_NODE;
 			}
 
 			VF3LightCoreStorage(const VF3LightCoreStorage& o)
 				: core_1(o.core_1),
-				  core_2(o.core_2),
+				  used_2(o.used_2),
 				  share_count(o.share_count),
 				  meta(o.meta)
 			{
@@ -130,6 +129,21 @@ namespace vflib
 			}
 
 			VF3LightCoreStorage& operator=(const VF3LightCoreStorage&) = delete;
+
+			inline bool IsUsed2(nodeID_t v) const
+			{
+				return ((used_2[v >> 6] >> (v & 63u)) & 1ULL) != 0;
+			}
+
+			inline void SetUsed2(nodeID_t v)
+			{
+				used_2[v >> 6] |= (1ULL << (v & 63u));
+			}
+
+			inline void ClearUsed2(nodeID_t v)
+			{
+				used_2[v >> 6] &= ~(1ULL << (v & 63u));
+			}
 
 			void Release(nodeID_t& added_node1, uint32_t& core_len, uint32_t orig_core_len)
 			{
@@ -140,7 +154,7 @@ namespace vflib
 					{
 						nodeID_t node2 = core_1[added_node1];
 						core_1[added_node1] = NULL_NODE;
-						core_2[node2] = NULL_NODE;
+						ClearUsed2(node2);
 						core_len = orig_core_len;
 						added_node1 = NULL_NODE;
 					}
@@ -148,7 +162,7 @@ namespace vflib
 				else
 				{
 					delete[] core_1;
-					delete[] core_2;
+					delete[] used_2;
 					delete share_count;
 					delete meta;
 				}
@@ -175,6 +189,10 @@ namespace vflib
 
 			VF3LightCoreStorage(const VF3LightCoreStorage&) = default;
 			VF3LightCoreStorage& operator=(const VF3LightCoreStorage&) = default;
+
+			inline bool IsUsed2(nodeID_t v) const { return core_2[v] != NULL_NODE; }
+			inline void SetUsed2(nodeID_t v) { core_2[v] = 0; }
+			inline void ClearUsed2(nodeID_t v) { core_2[v] = NULL_NODE; }
 
 			void Release(nodeID_t&, uint32_t&, uint32_t) {}
 		};
@@ -312,7 +330,7 @@ namespace vflib
 		inline bool IsGoal() const { return core_len == n1; }
 		inline bool IsDead() const { return false; }
 		inline const nodeID_t* GetCore1() const { return &storage.core_1[0]; }
-		inline const nodeID_t* GetCore2() const { return &storage.core_2[0]; }
+		inline bool IsTargetUsed(nodeID_t v) const { return storage.IsUsed2(v); }
 		inline const nodeID_t* GetOrder() const { return order; }
 		inline const std::vector<detail::PredEntry<Edge1>>& GetAllPreds(nodeID_t u) const
 		{
@@ -335,6 +353,7 @@ namespace vflib
 			(void)prev_n1;
 			const nodeID_t curr_n1 = order[core_len];
 			const uint32_t c = class_1[curr_n1];
+			const bool single_class = (classes_count == 1);
 			const auto& preds = storage.meta->all_preds[curr_n1];
 
 			nodeID_t sym_lb = 0;
@@ -409,14 +428,57 @@ namespace vflib
 					const Edge2* eattrs = is_in
 						? g2->GetInEdgeAttrSet(active_pred_pair)
 						: g2->GetOutEdgeAttrSet(active_pred_pair);
-					while (last_candidate_index < pred_set_size)
+					if (single_class)
 					{
-						Edge1 pe1 = active_pred_eattr;
-						Edge2 pe2 = eattrs[last_candidate_index];
-						if (ef(pe1, pe2))
+						while (last_candidate_index < pred_set_size)
+						{
+							Edge1 pe1 = active_pred_eattr;
+							Edge2 pe2 = eattrs[last_candidate_index];
+							if (ef(pe1, pe2))
+							{
+								nodeID_t cand = nbrs[last_candidate_index];
+								if (!storage.IsUsed2(cand))
+								{
+									last_verified_n1 = curr_n1;
+									last_verified_n2 = cand;
+									*pn1 = curr_n1;
+									*pn2 = cand;
+									return true;
+								}
+							}
+							last_candidate_index++;
+						}
+					}
+					else
+					{
+						while (last_candidate_index < pred_set_size)
+						{
+							Edge1 pe1 = active_pred_eattr;
+							Edge2 pe2 = eattrs[last_candidate_index];
+							if (ef(pe1, pe2))
+							{
+								nodeID_t cand = nbrs[last_candidate_index];
+								if (!storage.IsUsed2(cand) && class_2[cand] == c)
+								{
+									last_verified_n1 = curr_n1;
+									last_verified_n2 = cand;
+									*pn1 = curr_n1;
+									*pn2 = cand;
+									return true;
+								}
+							}
+							last_candidate_index++;
+						}
+					}
+				}
+				else
+				{
+					if (single_class)
+					{
+						while (last_candidate_index < pred_set_size)
 						{
 							nodeID_t cand = nbrs[last_candidate_index];
-							if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
+							if (!storage.IsUsed2(cand))
 							{
 								last_verified_n1 = curr_n1;
 								last_verified_n2 = cand;
@@ -424,24 +486,24 @@ namespace vflib
 								*pn2 = cand;
 								return true;
 							}
+							last_candidate_index++;
 						}
-						last_candidate_index++;
 					}
-				}
-				else
-				{
-					while (last_candidate_index < pred_set_size)
+					else
 					{
-						nodeID_t cand = nbrs[last_candidate_index];
-						if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
+						while (last_candidate_index < pred_set_size)
 						{
-							last_verified_n1 = curr_n1;
-							last_verified_n2 = cand;
-							*pn1 = curr_n1;
-							*pn2 = cand;
-							return true;
+							nodeID_t cand = nbrs[last_candidate_index];
+							if (!storage.IsUsed2(cand) && class_2[cand] == c)
+							{
+								last_verified_n1 = curr_n1;
+								last_verified_n2 = cand;
+								*pn1 = curr_n1;
+								*pn2 = cand;
+								return true;
+							}
+							last_candidate_index++;
 						}
-						last_candidate_index++;
 					}
 				}
 				last_verified_n1 = NULL_NODE;
@@ -455,10 +517,18 @@ namespace vflib
 				else
 					prev_n2++;
 
-				while (prev_n2 < n2 &&
-					(storage.core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c))
+				if (single_class)
 				{
-					prev_n2++;
+					while (prev_n2 < n2 && storage.IsUsed2(prev_n2))
+						prev_n2++;
+				}
+				else
+				{
+					while (prev_n2 < n2 &&
+						(storage.IsUsed2(prev_n2) || class_2[prev_n2] != c))
+					{
+						prev_n2++;
+					}
 				}
 
 				if (prev_n2 < n2)
@@ -476,7 +546,7 @@ namespace vflib
 			assert(node1 < n1);
 			assert(node2 < n2);
 			assert(storage.core_1[node1] == NULL_NODE);
-			assert(storage.core_2[node2] == NULL_NODE);
+			assert(!storage.IsUsed2(node2));
 
 			if (storage.meta->has_sym_lt)
 			{
@@ -565,7 +635,7 @@ namespace vflib
 						const nodeID_t* out2_nbrs = g2->GetOutEdgeSet(node2);
 						for (uint32_t i = 0; i < out2; ++i)
 						{
-							if (storage.core_2[out2_nbrs[i]] != NULL_NODE && ++mapped_cnt > out_req)
+							if (storage.IsUsed2(out2_nbrs[i]) && ++mapped_cnt > out_req)
 								return false;
 						}
 					}
@@ -590,7 +660,7 @@ namespace vflib
 						const nodeID_t* in2_nbrs = g2->GetInEdgeSet(node2);
 						for (uint32_t i = 0; i < in2; ++i)
 						{
-							if (storage.core_2[in2_nbrs[i]] != NULL_NODE && ++mapped_cnt > in_req)
+							if (storage.IsUsed2(in2_nbrs[i]) && ++mapped_cnt > in_req)
 								return false;
 						}
 					}
@@ -612,7 +682,7 @@ namespace vflib
 			added_node1 = node1;
 			last_verified_n1 = NULL_NODE;
 			storage.core_1[node1] = node2;
-			storage.core_2[node2] = node1;
+			storage.SetUsed2(node2);
 		}
 	};
 

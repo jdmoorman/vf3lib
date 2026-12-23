@@ -396,7 +396,6 @@ namespace vflib
 			const uint32_t c = class_1[u];
 			const auto& preds = s.GetAllPreds(u);
 			const nodeID_t* core_1 = s.GetCore1();
-			const nodeID_t* core_2 = s.GetCore2();
 
 			if (!preds.empty())
 			{
@@ -428,7 +427,7 @@ namespace vflib
 						Edge pe2 = eattrs[i];
 						if (!ef(pe1, pe2)) continue;
 						nodeID_t cand = nbrs[i];
-						if (core_2[cand] == NULL_NODE && class_2[cand] == c && s.IsFeasiblePair(u, cand))
+						if (!s.IsTargetUsed(cand) && class_2[cand] == c && s.IsFeasiblePair(u, cand))
 							out.push_back(cand);
 					}
 				}
@@ -437,7 +436,7 @@ namespace vflib
 					for (uint32_t i = 0; i < best_deg; ++i)
 					{
 						nodeID_t cand = nbrs[i];
-						if (core_2[cand] == NULL_NODE && class_2[cand] == c && s.IsFeasiblePair(u, cand))
+						if (!s.IsTargetUsed(cand) && class_2[cand] == c && s.IsFeasiblePair(u, cand))
 							out.push_back(cand);
 					}
 				}
@@ -446,7 +445,7 @@ namespace vflib
 			{
 				for (nodeID_t cand = 0; cand < n2; ++cand)
 				{
-					if (core_2[cand] == NULL_NODE && class_2[cand] == c && s.IsFeasiblePair(u, cand))
+					if (!s.IsTargetUsed(cand) && class_2[cand] == c && s.IsFeasiblePair(u, cand))
 						out.push_back(cand);
 				}
 			}
