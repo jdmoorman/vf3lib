@@ -1,278 +1,112 @@
-#include <stdio.h>
-#include <iostream>
-#include <fstream>
-#include <stdlib.h>
-#include <string>
-#include <time.h>
-#include <algorithm>
 #include <chrono>
-#include <future>
-#ifndef WIN32
-#include <csignal>
-#include <unistd.h>
-#include <sys/time.h>
-#include <sys/stat.h>
-#include <errno.h>
-#else
-#include <Windows.h>
-#include <stdint.h>
-#endif
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
 
-#include "WindowsTime.h"
 #include "VFLib.h"
 #include "Options.hpp"
 
 using namespace vflib;
 
-
-#ifndef WIN32
-void sig_handler(int sig) {
-    switch (sig) {
-		case SIGKILL:
-			std::cout << "Killed \n";
-			exit(-1);
-		case SIGABRT:
-			std::cout << "Aborted \n";
-			exit(-1);
-		case SIGTERM:
-			std::cout << "Terminated \n";
-			exit(-1);
-		case SIGSEGV:
-			std::cout << "Segmentation fault \n";
-			exit(-1);
-		case SIGSTOP:
-			std::cout << "Stopped \n";
-			exit(-1);
-		case SIGCHLD:
-			std::cout << "Child stopped or terminated \n";
-			exit(-1);
-		default:
-			std::cout << "Unexpected signal " <<  sig <<"\n";
-			exit(-1);
-		}
+static double elapsedSec(Clock::time_point a, Clock::time_point b)
+{
+	return std::chrono::duration<double>(b - a).count();
 }
-#endif
-
-#ifdef TRACE
-std::string& remove_chars(std::string& s, const std::string& chars) {
-    s.erase(remove_if(s.begin(), s.end(), [&chars](const char& c) {
-        return chars.find(c) != std::string::npos;
-    }), s.end());
-    return s;
-}
-#endif
-
-static long long state_counter = 0;
-const int TIMEOUT_MS = 5000;
 
 int32_t main(int32_t argc, char** argv)
 {
 	Options opt;
+	if (!GetOptions(opt, argc, argv))
+		return -1;
 
-	uint32_t n1, n2;
-	bool timeout_flag = 0;
-	double timeAll = 0;
-	double totalExecTime= 0;
-	double timeFirst = 0;
-	double timeLast  = 0;
-	double timeLoad = 0;
-	int rep = 0;
-	struct timeval start, loading, fastcheck, classification, iter, end;
-	std::vector<MatchingSolution> solutions;
-	std::vector<uint32_t> class_patt;
-	std::vector<uint32_t> class_targ;
-	uint32_t classes_count;
-
-	state_counter = 0;
-	size_t sols = 0;
-
-#ifndef WIN32
-	std::signal(SIGKILL, sig_handler);
-	std::signal(SIGABRT, sig_handler);
-	std::signal(SIGTERM, sig_handler);
-	std::signal(SIGSEGV, sig_handler);
-	std::signal(SIGSTOP, sig_handler);
-	std::signal(SIGCHLD, sig_handler);
-#endif
-
-	if(!GetOptions(opt, argc, argv))
-	{
-		exit(-1);
-	}
-
-#ifdef TRACE
-	int status;
-	std::string pattern_name(opt.pattern);
-	std::string target_name(opt.target);
-
-	pattern_name = pattern_name.substr(pattern_name.find_last_of("/\\") + 1);
-	target_name = target_name.substr(target_name.find_last_of("/\\") + 1);
-
-	pattern_name = remove_chars(pattern_name, "./");
-	target_name = remove_chars(target_name, "./");
-
-	std::string outpath(argv[3]);
-
-	//mkdir -p foo/bar/zoo/andsoforth
-	status = mkdir(outpath.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
-	//std::cout<<status<<" "<<errno<<std::endl;
-	std::string outfilename = outpath+"/"+pattern_name+target_name+".cvs";
-	//std::cout << outfilename;
-#endif
-
-	gettimeofday(&start, NULL);
-	// std::cout << "Solving edge-induced subgraph isomorphism problem? " << opt.edgeInduced << std::endl;
+	auto t_start = Clock::now();
 	std::ifstream graphInPat(opt.pattern);
 	std::ifstream graphInTarg(opt.target);
 
-	// std::cout << "Loading pattern graph: " << opt.pattern << std::endl;
-	ARGLoader<data_t, edge_t>* pattloader = CreateLoader<data_t, edge_t>(opt, graphInPat);
-	// std::cout << "Loading target graph: " << opt.target << std::endl;
-	ARGLoader<data_t, edge_t>* targloader = CreateLoader<data_t, edge_t>(opt, graphInTarg);
-
+	std::unique_ptr<ARGLoader<data_t, edge_t>> pattloader(CreateLoader<data_t, edge_t>(opt, graphInPat));
+	std::unique_ptr<ARGLoader<data_t, edge_t>> targloader(CreateLoader<data_t, edge_t>(opt, graphInTarg));
 	if (!pattloader || !targloader)
 	{
 		std::cerr << "Invalid format: " << opt.format << std::endl;
-		delete pattloader;
-		delete targloader;
 		return -1;
 	}
 
-	ARGraph<data_t, edge_t> patt_graph(pattloader);
-	ARGraph<data_t, edge_t> targ_graph(targloader);
+	ARGraph<data_t, edge_t> patt_graph(pattloader.get());
+	ARGraph<data_t, edge_t> targ_graph(targloader.get());
 
-	if(opt.verbose)
+	if (opt.verbose)
+		std::cout << "Loaded in: " << elapsedSec(t_start, Clock::now()) << std::endl;
+
+	std::unique_ptr<MatchingEngine<state_t>> me(CreateMatchingEngine(opt));
+	if (!me)
+		return -1;
+
+	std::vector<uint32_t> class_patt;
+	std::vector<uint32_t> class_targ;
+	uint32_t classes_count = 0;
+
+	t_start = Clock::now();
+	FastCheck<data_t, data_t, edge_t, edge_t> check(&patt_graph, &targ_graph);
+	const bool fast_ok = check.CheckSubgraphIsomorphism();
+	if (fast_ok)
 	{
-		gettimeofday(&loading, NULL);
-		timeLoad = GetElapsedTime(start, loading);
-		std::cout<<"Loaded in: "<<timeLoad<<std::endl;
-	}
+		if (opt.verbose)
+			std::cout << "FastCheck in: " << elapsedSec(t_start, Clock::now()) << std::endl;
 
-	n1 = patt_graph.NodeCount();
-	n2 = targ_graph.NodeCount();
-
-	MatchingEngine<state_t >* me = CreateMatchingEngine(opt);
-
-	if(!me)
-	{
-		delete pattloader;
-		delete targloader;
-		exit(-1);
-	}
-
-	gettimeofday(&start, NULL);
-	FastCheck<data_t, data_t, edge_t, edge_t > check(&patt_graph, &targ_graph);
-	if(check.CheckSubgraphIsomorphism())
-	{
-		if(opt.verbose)
-		{
-			gettimeofday(&fastcheck, NULL);
-			timeLoad = GetElapsedTime(start, fastcheck);
-			std::cout<<"FastCheck in: "<<timeLoad<<std::endl;
-		}
-
-		gettimeofday(&start, NULL);
+		t_start = Clock::now();
 		NodeClassifier<data_t, edge_t> classifier(&targ_graph);
 		NodeClassifier<data_t, edge_t> classifier2(&patt_graph, classifier);
 		class_patt = classifier2.GetClasses();
 		class_targ = classifier.GetClasses();
 		classes_count = classifier2.CountClasses();
 
-		if(opt.verbose)
-		{
-			gettimeofday(&classification, NULL);
-			timeLoad = GetElapsedTime(start, classification);
-			std::cout<<"Classification in: "<<timeLoad<<std::endl;
-		}
+		if (opt.verbose)
+			std::cout << "Classification in: " << elapsedSec(t_start, Clock::now()) << std::endl;
 	}
 
-	#ifndef TRACE
+	double totalExecTime = 0.0;
+	double timeFirst = 0.0;
+	int rep = 0;
 	do
 	{
 		rep++;
 		me->ResetSolutionCounter();
+		auto iter_start = Clock::now();
 
-		gettimeofday(&iter, NULL);
-	#endif
-		if(check.CheckSubgraphIsomorphism())
+		if (fast_ok)
 		{
 			VF3NodeSorter<data_t, edge_t, SubIsoNodeProbability<data_t, edge_t>> sorter(&targ_graph);
 			std::vector<nodeID_t> sorted = sorter.SortNodes(&patt_graph);
+			state_t s0(&patt_graph, &targ_graph, class_patt.data(), class_targ.data(),
+				classes_count, sorted.data(), opt.edgeInduced);
 
-			// std::cout << "Sorted nodes: ";
-			// for (auto i : sorted)
-			// 	std::cout << i << " ";
-			// std::cout << std::endl;
-			
-
-			#ifdef TRACE
-			me->InitTrace(outfilename);
-			#endif
-			
-			state_t s0(&patt_graph, &targ_graph, class_patt.data(), class_targ.data(), classes_count, sorted.data(), opt.edgeInduced); 
-            
-            if(opt.firstOnly)
-            {
-                me->FindFirstMatching(s0);
-            }
-            else
-            {
-                me->FindAllMatchings(s0);
-			}
-
-			#ifdef TRACE
-			me->FlushTrace();
-			#endif
-
+			if (opt.firstOnly)
+				me->FindFirstMatching(s0);
+			else
+				me->FindAllMatchings(s0);
 		}
 
-	#ifndef TRACE
-		
-			gettimeofday(&end, NULL);
-			totalExecTime += GetElapsedTime(iter, end);
-			if(!opt.firstOnly)
-            {
-                end = me->GetFirstSolutionTime();
-			    timeFirst += GetElapsedTime(iter, end);
-            }
-		
+		auto iter_end = Clock::now();
+		totalExecTime += elapsedSec(iter_start, iter_end);
+		if (!opt.firstOnly && me->GetSolutionsCount() > 0)
+			timeFirst += elapsedSec(iter_start, me->GetFirstSolutionTime());
 	} while (totalExecTime < opt.repetitionTimeLimit);
-	timeAll = totalExecTime/rep;
-	
-    if(!opt.firstOnly)
-    {
-        timeFirst /= rep;
-    }
-    else
-    {
-        timeFirst = timeAll;
-    }
 
+	double timeAll = totalExecTime / rep;
+	timeFirst = opt.firstOnly ? timeAll : (timeFirst / rep);
 
-	if(opt.storeSolutions)
+	if (opt.storeSolutions)
 	{
+		std::vector<MatchingSolution> solutions;
 		me->GetSolutions(solutions);
 		std::cout << "Solution Found" << std::endl;
-		std::vector<MatchingSolution>::iterator it;
-		for(it = solutions.begin(); it != solutions.end(); it++)
-		{
-			std::cout<< me->SolutionToString(*it) << std::endl;
-		}
+		for (const auto& sol : solutions)
+			std::cout << me->SolutionToString(sol) << std::endl;
 	}
 
-	#endif
-	sols = me->GetSolutionsCount();
-	if(opt.verbose)
-	{
-		std::cout<<"First Solution in: "<<timeFirst<<std::endl;
-		std::cout<<"Matching Finished in: "<<timeAll<<std::endl;
-		std::cout<<"Solutions: "<<sols<<std::endl;
-	}else
-	{
-		std::cout << sols << " " << timeFirst << " " << timeAll << std::endl;
-	}
-	delete me;
-  	delete pattloader;
-  	delete targloader;
+	std::cout << me->GetSolutionsCount() << " " << timeFirst << " " << timeAll << std::endl;
 	return 0;
 }

@@ -11,7 +11,6 @@
 #include <string>
 #include <vector>
 
-#include "ARGEdit.hpp"
 #include "ARGraph.hpp"
 #include "FastCheck.hpp"
 #include "MatchingEngine.hpp"
@@ -23,7 +22,6 @@
 #include "loaders/FastStreamARGLoader.hpp"
 #include "loaders/MemoryARGLoader.hpp"
 #include "parallel/ParallelMatchingEngineWLS.hpp"
-#include "parallel/VF3ParallelSubState.hpp"
 
 using namespace vflib;
 
@@ -79,7 +77,7 @@ void bench_engines_on_pair(const std::string& label,
     double t3 = measure_median_ms([&]() {
         using S = VF3SubState<Node, Node, Edge, Edge>;
         S s0(&patt, &targ, cp.data(), ct.data(), classes_count, sorted.data(), false);
-        MatchingEngine<S> me(false, false);
+        MatchingEngine<S> me(false);
         me.FindAllMatchings(s0);
         c3 = me.GetSolutionsCount();
     }, min_runs, min_total_ms);
@@ -90,7 +88,7 @@ void bench_engines_on_pair(const std::string& label,
     double tl = measure_median_ms([&]() {
         using S = VF3LightSubState<Node, Node, Edge, Edge>;
         S s0(&patt, &targ, cp.data(), ct.data(), classes_count, sorted.data(), false);
-        MatchingEngine<S> me(false, false);
+        MatchingEngine<S> me(false);
         me.FindAllMatchings(s0);
         cl = me.GetSolutionsCount();
     }, min_runs, min_total_ms);
@@ -101,7 +99,7 @@ void bench_engines_on_pair(const std::string& label,
     double tp = measure_median_ms([&]() {
         using S = VF3ParallelSubState<Node, Node, Edge, Edge>;
         S s0(&patt, &targ, cp.data(), ct.data(), classes_count, sorted.data(), false);
-        ParallelMatchingEngineWLS<S> me(threads, false, false, -1, 3, 10);
+        ParallelMatchingEngineWLS<S> me(threads, false, -1, 3, 10);
         me.FindAllMatchings(s0);
         cp_cnt = me.GetSolutionsCount();
     }, min_runs, min_total_ms);
@@ -189,17 +187,28 @@ int main(int argc, char** argv) {
 
     // 1. Loader benchmarks
     {
-        const uint32_t N = 50000, HUB = 8000;
-        ARGEdit<int32_t, int32_t> ed;
-        for (uint32_t i = 0; i < N; ++i) { int32_t l = i % 7; ed.InsertNode(l); }
-        for (uint32_t j = 1; j <= HUB; ++j) { int32_t e = j % 5; ed.InsertEdge(0, j, e); }
-        int32_t te = 3;
-        ed.InsertEdge(N - 1, 0, te);
+        const uint32_t N = 10000, E = 50000;
+        std::mt19937 rng(7);
+        std::vector<std::vector<std::pair<nodeID_t, int32_t>>> adj(N);
+        for (uint32_t i = 0; i < E; ++i) {
+            nodeID_t u = rng() % N, v = rng() % N;
+            if (u != v) adj[u].push_back({v, static_cast<int32_t>(i % 5)});
+        }
+        std::ostringstream oss;
+        oss << N << "\n";
+        for (uint32_t i = 0; i < N; ++i) oss << i << " " << (i % 7) << "\n";
+        for (uint32_t i = 0; i < N; ++i) {
+            oss << adj[i].size() << "\n";
+            for (const auto& pr : adj[i]) oss << i << " " << pr.first << " " << pr.second << "\n";
+        }
+        const std::string grf_data = oss.str();
         double ms = measure_median_ms([&]() {
-            ARGraph<int32_t, int32_t> g(&ed);
+            std::istringstream in(grf_data);
+            FastStreamARGLoader<int32_t, int32_t> loader(in, false);
+            ARGraph<int32_t, int32_t> g(&loader);
             (void)g.NodeCount();
         }, 3, 50.0, 15);
-        rows.push_back({"load/argedit_50k_hub8k", N, ms});
+        rows.push_back({"load/faststream_10k_50kE", N, ms});
     }
     {
         const uint32_t N = 50000, E = 250000;

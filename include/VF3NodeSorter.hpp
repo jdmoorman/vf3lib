@@ -1,191 +1,122 @@
 #ifndef VF3NODE_SORTER_HPP
 #define VF3NODE_SORTER_HPP
 
-#include <vector>
 #include <algorithm>
+#include <cstdint>
+#include <vector>
 
-#include <ProbabilityStrategy.hpp>
 #include <ARGraph.hpp>
-#include <NodeSorter.hpp>
+#include <ProbabilityStrategy.hpp>
 
 namespace vflib
 {
-	/*
-	* @class VF3SortingNode
-	* @bried Class used to sort the nodes of the graph by VF3
-	*/
-	class VF3SortingNode : public SortingNode
+	struct VF3SortingNode
 	{
-	protected:
+		nodeID_t id;
+		uint32_t deg;
 		double probability;
-		uint32_t degNeigh;	//< Summ of neighboors' degree
-		uint32_t degM;
+		uint32_t degM = 0;
+		bool used = false;
+		bool inCandidate = false;
 
-	public:
-		VF3SortingNode(nodeID_t id, int32_t deg, double probability)
-			:SortingNode(id, deg), probability(probability)
+		VF3SortingNode(nodeID_t id, uint32_t deg, double probability)
+			: id(id), deg(deg), probability(probability) {}
+
+		bool operator<(const VF3SortingNode& rhs) const
 		{
-			degM = 0;
-			degNeigh = 0;
-		}
-
-
-		inline double GetProbability() const { return probability; };
-
-		inline uint32_t GetNeigborsDegree() const { return degNeigh; }
-		inline void SetNeigborsDegree(const uint32_t& degree) { degNeigh = degree; }
-
-		inline void ResetMatchingDegree() { degM = 0; }
-		inline uint32_t GetMatchingDegree() const { return degM; }
-		inline void IncreaseMatchingDegree() { degM++; }
-		inline void SetMatchingDegree(const uint32_t& degree) { degM = degree; }
-
-		bool operator< (const VF3SortingNode& rhs) const
-		{
-			if (degM > rhs.degM)
-				return true;
-
-			if (degM == rhs.degM &&
-				probability < rhs.probability)
-				return true;
-
-			if (degM == rhs.degM &&
-				probability == rhs.probability &&
-				deg > rhs.deg)
-				return true;
-
-			return false;
-		}
-
-	};
-
-	/*
-	* @class CompareSortingNodeProbability
-	* @brief Compares VF3SortingNode using the propability. If the probability of two nodes is equal uses the degree.
-	*/
-	class CompareSortingNodeProbability {
-	public:
-		bool operator()(VF3SortingNode* n1, VF3SortingNode* n2)
-		{
-			if (n1->GetProbability() < n2->GetProbability()) return true;
-			if (n1->GetProbability() == n2->GetProbability() &&
-				n1->GetDegree() > n2->GetDegree()) return true;
-			return false;
+			if (degM != rhs.degM) return degM > rhs.degM;
+			if (probability != rhs.probability) return probability < rhs.probability;
+			return deg > rhs.deg;
 		}
 	};
 
-	//Node sorter class used to sort the pattern
-	//Complete Sorter used in VF3 - Use probability and degM connections
-	template<typename Node, typename Edge,
-		typename Probability = UniformProbability<Node, Edge > >
-		class VF3NodeSorter : NodeSorter<Node, Edge>
+	template <typename Node, typename Edge,
+		typename Probability = UniformProbability<Node, Edge>>
+	class VF3NodeSorter
 	{
 	private:
-		Probability* probability;
+		Probability probability;
 
-		void AddNodeToSortedSet(ARGraph<Node, Edge>* pattern, nodeID_t node, nodeID_t level,
-			std::vector<VF3SortingNode*>& nodes, std::vector<VF3SortingNode*> &candidates,
-			std::vector<nodeID_t> &nodes_order)
+		static void AddNodeToSortedSet(ARGraph<Node, Edge>* pattern, nodeID_t node,
+			std::vector<VF3SortingNode>& nodes, std::vector<nodeID_t>& candidates,
+			std::vector<nodeID_t>& nodes_order)
 		{
-			nodeID_t i, neigh;
-			nodeID_t in1_count, out1_count;
-
 			nodes_order.push_back(node);
-			nodes[node]->SetUsed();
-			nodes[node]->SetInCanidate();
-			nodes[node]->ResetMatchingDegree();
+			nodes[node].used = true;
+			nodes[node].inCandidate = true;
+			nodes[node].degM = 0;
 
-			//Updating Terminal set size count And degree
-			in1_count = pattern->InEdgeCount(node);
-			out1_count = pattern->OutEdgeCount(node);
-
-			//Updating Inner Nodes not yet inserted
-			for (i = 0; i < in1_count; i++)
+			const uint32_t in_cnt = pattern->InEdgeCount(node);
+			for (uint32_t i = 0; i < in_cnt; ++i)
 			{
-				//Getting Neighborhood
-				neigh = pattern->GetInEdge(node, i);
-				if (!nodes[neigh]->IsUsed())
-					nodes[neigh]->IncreaseMatchingDegree();
-				if (!nodes[neigh]->IsInCandidate()) {
-					nodes[neigh]->SetInCanidate();
-					candidates.push_back(nodes[neigh]);
+				nodeID_t neigh = pattern->GetInEdge(node, i);
+				if (!nodes[neigh].used) nodes[neigh].degM++;
+				if (!nodes[neigh].inCandidate)
+				{
+					nodes[neigh].inCandidate = true;
+					candidates.push_back(neigh);
 				}
-
 			}
 
-			//Updating Outer Nodes not yet insered
-			for (i = 0; i < out1_count; i++)
+			const uint32_t out_cnt = pattern->OutEdgeCount(node);
+			for (uint32_t i = 0; i < out_cnt; ++i)
 			{
-				//Getting Neighborhood
-				neigh = pattern->GetOutEdge(node, i);
-				if (!nodes[neigh]->IsUsed())
-					nodes[neigh]->IncreaseMatchingDegree();
-				if (!nodes[neigh]->IsInCandidate()) {
-					nodes[neigh]->SetInCanidate();
-					candidates.push_back(nodes[neigh]);
+				nodeID_t neigh = pattern->GetOutEdge(node, i);
+				if (!nodes[neigh].used) nodes[neigh].degM++;
+				if (!nodes[neigh].inCandidate)
+				{
+					nodes[neigh].inCandidate = true;
+					candidates.push_back(neigh);
 				}
 			}
 		}
 
 	public:
-		VF3NodeSorter(ARGraph<Node, Edge>* target)
-		{
-			probability = new Probability(target);
-		}
-
-		~VF3NodeSorter()
-		{
-			delete probability;
-		}
+		explicit VF3NodeSorter(ARGraph<Node, Edge>* target) : probability(target) {}
 
 		std::vector<nodeID_t> SortNodes(ARGraph<Node, Edge>* pattern)
 		{
-			uint32_t nodeCount = pattern->NodeCount();
-			std::vector<nodeID_t> nodes_order; //Output vector with sorted nodes
-			if (nodeCount == 0)
-				return nodes_order;
+			const uint32_t nodeCount = pattern->NodeCount();
+			std::vector<nodeID_t> nodes_order;
+			if (nodeCount == 0) return nodes_order;
+			nodes_order.reserve(nodeCount);
 
-			uint32_t i;
-			//We use two structures: the first used to quickly edit the deg_m of a node by its index,
-			//the second to select candidates
-			std::vector<VF3SortingNode*> nodes(nodeCount);
-			std::vector<VF3SortingNode*> candidates; //Node candidate for the addition
-			std::vector<VF3SortingNode*>::iterator candidate_it;
+			std::vector<VF3SortingNode> nodes;
+			nodes.reserve(nodeCount);
+			for (uint32_t i = 0; i < nodeCount; ++i)
+				nodes.emplace_back(i, pattern->EdgeCount(i), probability.GetProbability(pattern, i));
 
-			for (i = 0; i < nodeCount; i++)
+			std::vector<nodeID_t> candidates;
+			candidates.reserve(nodeCount);
+
+			auto best_root = std::min_element(nodes.begin(), nodes.end(),
+				[](const VF3SortingNode& a, const VF3SortingNode& b) {
+					if (a.probability != b.probability) return a.probability < b.probability;
+					return a.deg > b.deg;
+				});
+			AddNodeToSortedSet(pattern, best_root->id, nodes, candidates, nodes_order);
+
+			for (uint32_t n = 0; n < nodeCount - 1; ++n)
 			{
-				nodes[i] = new VF3SortingNode(i, pattern->EdgeCount(i), probability->GetProbability(pattern, i));
-			}
+				auto cand_it = std::min_element(candidates.begin(), candidates.end(),
+					[&](nodeID_t a, nodeID_t b) { return nodes[a] < nodes[b]; });
 
-			uint32_t n = 0;
-			candidate_it = std::min_element(nodes.begin(), nodes.end(), CompareSortingNodeProbability());
-			nodeID_t top = (*candidate_it)->GetID();
-			AddNodeToSortedSet(pattern, top, n, nodes, candidates, nodes_order);
-
-			//Getting the next nodes
-			for (; n < nodeCount - 1; n++) {
-				candidate_it = std::min_element(candidates.begin(), candidates.end(), CompareCandidates<VF3SortingNode>());
-
-				//Searching for remaining unused nodes (handles disconnected components)
-				if (candidate_it == candidates.end() || (*candidate_it)->IsUsed())
+				if (cand_it == candidates.end() || nodes[*cand_it].used)
 				{
-					candidate_it = std::find_if(nodes.begin(), nodes.end(), FindUnused());
-					if (candidate_it != nodes.end())
-						AddNodeToSortedSet(pattern, (*candidate_it)->GetID(), n, nodes, candidates, nodes_order);
+					auto unused_it = std::find_if(nodes.begin(), nodes.end(),
+						[](const VF3SortingNode& s) { return !s.used; });
+					if (unused_it != nodes.end())
+						AddNodeToSortedSet(pattern, unused_it->id, nodes, candidates, nodes_order);
 				}
 				else
 				{
-					AddNodeToSortedSet(pattern, (*candidate_it)->GetID(), n, nodes, candidates, nodes_order);
+					AddNodeToSortedSet(pattern, *cand_it, nodes, candidates, nodes_order);
 				}
 			}
-
-			for (i = 0; i < nodeCount; i++)
-				delete nodes[i];
 
 			return nodes_order;
 		}
 	};
-
 }
 
 #endif

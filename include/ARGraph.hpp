@@ -278,10 +278,6 @@ namespace vflib
 			e_attr_counted = true;
 			return false;
 		}
-
-		void VisitInEdges(nodeID_t node, edge_visitor vis, param_type param);
-		void VisitOutEdges(nodeID_t node, edge_visitor vis, param_type param);
-		void VisitEdges(nodeID_t node, edge_visitor vis, param_type param);
 	};
 
 	/**
@@ -624,53 +620,6 @@ namespace vflib
 			in_attr[in_off[n2] + c] = new_attr;
 
 		e_attr_counted = false;
-	}
-
-	/**
-	* @brief Applies the visitor to all the in edges of the node.
-	* @param [in] node Node id.
-	* @param [in] vis Edge Visitor.
-	* @param [in] param Generic param for the visitor.
-	*/
-	template <typename Node, typename Edge>
-	void ARGraph<Node, Edge>::VisitInEdges(nodeID_t node, edge_visitor vis,
-		param_type param)
-	{
-		assert(node < n);
-		const uint32_t start = in_off[node];
-		const uint32_t end = in_off[node + 1];
-		for (uint32_t pos = start; pos < end; ++pos)
-			vis(this, in_nbr[pos], node, in_attr[pos], param);
-	}
-
-	/**
-	* @brief Applies the visitor to all the out edges of the node.
-	* @param [in] node Node id.
-	* @param [in] vis Edge Visitor.
-	* @param [in] param Generic param for the visitor.
-	*/
-	template <typename Node, typename Edge>
-	void ARGraph<Node, Edge>::VisitOutEdges(nodeID_t node, edge_visitor vis,
-		param_type param)
-	{
-		assert(node < n);
-		const uint32_t start = out_off[node];
-		const uint32_t end = out_off[node + 1];
-		for (uint32_t pos = start; pos < end; ++pos)
-			vis(this, node, out_nbr[pos], out_attr[pos], param);
-	}
-
-	/**
-	* @brief Applies the visitor to all the edges of the node.
-	* @param [in] node Node id.
-	* @param [in] vis Edge Visitor.
-	* @param [in] param Generic param for the visitor.
-	*/
-	template <typename Node, typename Edge>
-	void ARGraph<Node, Edge>::VisitEdges(nodeID_t node, edge_visitor vis, param_type param)
-	{
-		VisitInEdges(node, vis, param);
-		VisitOutEdges(node, vis, param);
 	}
 
 	/**
