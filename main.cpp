@@ -126,12 +126,20 @@ int32_t main(int32_t argc, char** argv)
 	std::ifstream graphInTarg(opt.target);
 
 	// std::cout << "Loading pattern graph: " << opt.pattern << std::endl;
-	ARGLoader<data_t, Empty>* pattloader = CreateLoader<data_t, Empty>(opt, graphInPat);
+	ARGLoader<data_t, edge_t>* pattloader = CreateLoader<data_t, edge_t>(opt, graphInPat);
 	// std::cout << "Loading target graph: " << opt.target << std::endl;
-  	ARGLoader<data_t, Empty>* targloader = CreateLoader<data_t, Empty>(opt, graphInTarg);
+	ARGLoader<data_t, edge_t>* targloader = CreateLoader<data_t, edge_t>(opt, graphInTarg);
 
-	ARGraph<data_t, Empty> patt_graph(pattloader);
-	ARGraph<data_t, Empty> targ_graph(targloader);
+	if (!pattloader || !targloader)
+	{
+		std::cerr << "Invalid format: " << opt.format << std::endl;
+		delete pattloader;
+		delete targloader;
+		return -1;
+	}
+
+	ARGraph<data_t, edge_t> patt_graph(pattloader);
+	ARGraph<data_t, edge_t> targ_graph(targloader);
 
 	if(opt.verbose)
 	{
@@ -147,11 +155,13 @@ int32_t main(int32_t argc, char** argv)
 
 	if(!me)
 	{
+		delete pattloader;
+		delete targloader;
 		exit(-1);
 	}
 
 	gettimeofday(&start, NULL);
-	FastCheck<data_t, data_t, Empty, Empty > check(&patt_graph, &targ_graph);
+	FastCheck<data_t, data_t, edge_t, edge_t > check(&patt_graph, &targ_graph);
 	if(check.CheckSubgraphIsomorphism())
 	{
 		if(opt.verbose)
@@ -162,11 +172,11 @@ int32_t main(int32_t argc, char** argv)
 		}
 
 		gettimeofday(&start, NULL);
-		NodeClassifier<data_t, Empty> classifier(&targ_graph);
-		NodeClassifier<data_t, Empty> classifier2(&patt_graph, classifier);
+		NodeClassifier<data_t, edge_t> classifier(&targ_graph);
+		NodeClassifier<data_t, edge_t> classifier2(&patt_graph, classifier);
 		class_patt = classifier2.GetClasses();
 		class_targ = classifier.GetClasses();
-		classes_count = classifier.CountClasses();
+		classes_count = classifier2.CountClasses();
 
 		if(opt.verbose)
 		{
@@ -186,8 +196,7 @@ int32_t main(int32_t argc, char** argv)
 	#endif
 		if(check.CheckSubgraphIsomorphism())
 		{
-			//
-			VF3NodeSorter<data_t, Empty, SubIsoNodeProbability<data_t, Empty>> sorter(&targ_graph);
+			VF3NodeSorter<data_t, edge_t, SubIsoNodeProbability<data_t, edge_t>> sorter(&targ_graph);
 			std::vector<nodeID_t> sorted = sorter.SortNodes(&patt_graph);
 
 			// std::cout << "Sorted nodes: ";

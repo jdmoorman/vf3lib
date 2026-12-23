@@ -25,8 +25,7 @@ namespace vflib
 		*/
 		void virtual GenerateClasses(ARGraph<Node, Edge>* g)
 		{
-			uint32_t c;
-			uint32_t classes_count = 0;
+			uint32_t classes_count = static_cast<uint32_t>(classmap.size());
 			nodeID_t n;
 			Node attr;
 			uint32_t count = g->NodeCount();
@@ -34,15 +33,9 @@ namespace vflib
 			for (n = 0; n < count; n++)
 			{
 				attr = g->GetNodeAttr(n);
-				if (classmap.count(attr))
+				if (!classmap.count(attr))
 				{
-					c = classmap[attr];
-				}
-				else
-				{
-					c = classes_count++;
-					classmap[attr] = c;
-
+					classmap[attr] = classes_count++;
 				}
 			}
 		}

@@ -140,21 +140,20 @@ namespace vflib
 
 		std::vector<nodeID_t> SortNodes(ARGraph<Node, Edge>* pattern)
 		{
-			uint32_t nodeCount;
-			uint32_t i;
-			nodeCount = pattern->NodeCount();
+			uint32_t nodeCount = pattern->NodeCount();
 			std::vector<nodeID_t> nodes_order; //Output vector with sorted nodes
-										  //We use two structures the fist used to quickly edit the deg_m of a node by its index
-										  //The second to perform a priority queue by means a max heap
+			if (nodeCount == 0)
+				return nodes_order;
+
+			uint32_t i;
+			//We use two structures: the first used to quickly edit the deg_m of a node by its index,
+			//the second to select candidates
 			std::vector<VF3SortingNode*> nodes(nodeCount);
 			std::vector<VF3SortingNode*> candidates; //Node candidate for the addition
 			std::vector<VF3SortingNode*>::iterator candidate_it;
-			std::vector<VF3SortingNode*>::iterator max_node;
-			//Initializing the node vector for sorting
 
 			for (i = 0; i < nodeCount; i++)
 			{
-				// std::cout << "Node: " << i << " - " << pattern->EdgeCount(i) << " - " << probability->GetProbability(pattern, i) << std::endl;
 				nodes[i] = new VF3SortingNode(i, pattern->EdgeCount(i), probability->GetProbability(pattern, i));
 			}
 
@@ -163,21 +162,25 @@ namespace vflib
 			nodeID_t top = (*candidate_it)->GetID();
 			AddNodeToSortedSet(pattern, top, n, nodes, candidates, nodes_order);
 
-			//Getting the first node of the heap
+			//Getting the next nodes
 			for (; n < nodeCount - 1; n++) {
 				candidate_it = std::min_element(candidates.begin(), candidates.end(), CompareCandidates<VF3SortingNode>());
 
-				//Searching for remaining user
-				if ((*candidate_it)->IsUsed())
+				//Searching for remaining unused nodes (handles disconnected components)
+				if (candidate_it == candidates.end() || (*candidate_it)->IsUsed())
 				{
 					candidate_it = std::find_if(nodes.begin(), nodes.end(), FindUnused());
-					AddNodeToSortedSet(pattern, (*candidate_it)->GetID(), n, nodes, candidates, nodes_order);
+					if (candidate_it != nodes.end())
+						AddNodeToSortedSet(pattern, (*candidate_it)->GetID(), n, nodes, candidates, nodes_order);
 				}
-				else if (candidate_it != candidates.end())
+				else
 				{
 					AddNodeToSortedSet(pattern, (*candidate_it)->GetID(), n, nodes, candidates, nodes_order);
 				}
 			}
+
+			for (i = 0; i < nodeCount; i++)
+				delete nodes[i];
 
 			return nodes_order;
 		}

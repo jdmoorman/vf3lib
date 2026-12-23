@@ -4,6 +4,7 @@
 #include "loaders/ARGLoader.hpp"
 #include "loaders/FastStreamARGLoader.hpp"
 #include "loaders/EdgeStreamARGLoader.hpp"
+#include "loaders/MemoryARGLoader.hpp"
 #include "ARGraph.hpp"
 #include "NodeSorter.hpp"
 #include "VF3NodeSorter.hpp"
@@ -21,18 +22,24 @@ typedef int32_t data_t;
 typedef std::string data_t;
 #endif
 
+#ifdef VF3_EDGE_LABELS
+typedef data_t edge_t;
+#else
+typedef vflib::Empty edge_t;
+#endif
+
 #ifdef VF3
 #include "VF3SubState.hpp"
-typedef vflib::VF3SubState<data_t, data_t, vflib::Empty, vflib::Empty> state_t;
+typedef vflib::VF3SubState<data_t, data_t, edge_t, edge_t> state_t;
 #elif defined(VF3L)
 #include "VF3LightSubState.hpp"
-typedef vflib::VF3LightSubState<data_t, data_t, vflib::Empty, vflib::Empty> state_t;
+typedef vflib::VF3LightSubState<data_t, data_t, edge_t, edge_t> state_t;
 #elif defined(VF3P)
 #include "parallel/ParallelMatchingEngine.hpp"
 #include "parallel/ParallelMatchingEngineWLS.hpp"
 #include "parallel/CloneableVF3ParallelSubState.hpp"
 #include "parallel/VF3ParallelSubState.hpp"
-typedef vflib::VF3ParallelSubState<data_t, data_t, vflib::Empty, vflib::Empty> state_t;
+typedef vflib::VF3ParallelSubState<data_t, data_t, edge_t, edge_t> state_t;
 #endif
 
 #endif /* VFLIB_H*/

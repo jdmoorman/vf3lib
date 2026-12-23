@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <limits>
+#include <map>
 #include <vector>
 
 #include <Error.hpp>

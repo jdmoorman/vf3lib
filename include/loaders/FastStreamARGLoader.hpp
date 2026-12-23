@@ -68,7 +68,7 @@ FastStreamARGLoader<Node,Edge>
     for(i=0; i<node_count; i++) {
         in >> n1 >> nodes[i];
         if (n1 != i)
-            error("Error in file format reading node", n1);
+            error("Error in file format reading node %u (expected %u)", (unsigned)n1, (unsigned)i);
     }
 
     for(i=0; i<node_count; i++) {
@@ -76,7 +76,7 @@ FastStreamARGLoader<Node,Edge>
         for(j=0; j<edge_count; j++) {
             in >> n1 >> n2;
             if (n1 != i || n2 >= node_count || n1==n2)
-                error("Error in file format reading edge", n1, n2);
+                error("Error in file format reading edge (%u, %u)", (unsigned)n1, (unsigned)n2);
             in >> edges[n1][n2];
             if (undirected)
                 edges[n2][n1] = edges[n1][n2];

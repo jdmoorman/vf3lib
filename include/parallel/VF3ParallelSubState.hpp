@@ -123,12 +123,12 @@ typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparisonFunctor>
 	::VF3ParallelSubState(ARGraph<Node1, Edge1> *ag1, ARGraph<Node2, Edge2> *ag2,
 			uint32_t* class_1, uint32_t* class_2, uint32_t nclass, nodeID_t* order, bool edgeInduced):
+      edgeInduced(edgeInduced),
       core_1(ag1->NodeCount()),
       core_2(ag2->NodeCount()),
       core_len_c(nclass),
       predecessors(ag1->NodeCount()),
-      dir(ag1->NodeCount()),
-      edgeInduced(edgeInduced)
+      dir(ag1->NodeCount())
 {
   assert(class_1!=NULL && class_2!=NULL);
 
@@ -171,10 +171,10 @@ typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparisonFunctor>::
 	VF3ParallelSubState(const VF3ParallelSubState &state):
   //Qui clono tutti gli insiemi
+	edgeInduced(state.edgeInduced),
 	core_1(state.core_1), core_2(state.core_2), core_len_c(state.core_len_c),
 	predecessors(state.predecessors), dir(state.dir)
 {
-  //*this = state;
   g1=state.g1;
   g2=state.g2;
   n1=state.n1;
@@ -200,17 +200,12 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
 {
 	if(this != &state)
 	{
-	  core_1.empty();
-	  core_2.empty();
-	  core_len_c.empty();
-	  predecessors.empty();
-	  dir.empty();
-
-	  core_1.insert(core_1.begin(), state.core_1.begin(), state.core_1.end());
-	  core_2.insert(core_2.begin(), state.core_2.begin(), state.core_2.end());
-	  core_len_c.insert(core_len_c.begin(), state.core_len_c.begin(), state.core_len_c.end());
-	  predecessors.insert(predecessors.begin(), state.predecessors.begin(), state.predecessors.end());
-	  dir.insert(dir.begin(), state.dir.begin(), state.dir.end());
+	  core_1 = state.core_1;
+	  core_2 = state.core_2;
+	  core_len_c = state.core_len_c;
+	  predecessors = state.predecessors;
+	  dir = state.dir;
+	  edgeInduced = state.edgeInduced;
 
 	  g1=state.g1;
 	  g2=state.g2;
@@ -223,6 +218,7 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
 	  classes_count = state.classes_count;
 	  last_candidate_index = state.last_candidate_index;
 	  core_len=orig_core_len=state.core_len;
+	  added_node1=NULL_NODE;
 	}
 	return *this;
 }
@@ -464,12 +460,11 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
     }
 
 
-  // Check the 'out' edges of node2
-  // if(1) //!edgeInduced)
-  // {
+  // Check the 'out' and 'in' edges of node2 (only enforced for node-induced isomorphism)
+  if (!edgeInduced)
+  {
     for(i=0; i<g2->OutEdgeCount(node2); i++)
     { other2=g2->GetOutEdge(node2, i);
-      c_other = class_2[other2];
       if (core_2[other2]!=NULL_NODE)
         { other1=core_2[other2];
           if (!g1->HasEdge(node1, other1))
@@ -480,13 +475,12 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
     // Check the 'in' edges of node2
     for(i=0; i<g2->InEdgeCount(node2); i++)
     { other2=g2->GetInEdge(node2, i);
-      c_other = class_2[other2];
       if (core_2[other2] != NULL_NODE)
         { other1=core_2[other2];
           if (!g1->HasEdge(other1, node1))
             return false;
         }
-    // }
+    }
   }
   //std::cout << "\nIs Feasible: " << node1 << " " << node2;
   return true;

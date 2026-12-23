@@ -1,0 +1,21 @@
+{
+  "name": "vf3-wasm",
+  "version": "0.1.0",
+  "description": "WebAssembly build of VF3/VF3L subgraph isomorphism solver (LGPL-3.0)",
+  "type": "module",
+  "license": "LGPL-3.0-only",
+  "main": "./dist/vf3.mjs",
+  "types": "./dist/vf3.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/vf3.mjs",
+      "types": "./dist/vf3.d.ts"
+    }
+  },
+  "files": [
+    "dist/"
+  ],
+  "scripts": {
+    "build": "bash ./build.sh"
+  }
+}

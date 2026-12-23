@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  cpp-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native binaries (standard & edge-labeled)
+        run: CXX=${{ matrix.cxx }} make all edge-labeled
+      - name: Run ASan/UBSan regression tests
+        run: CXX=${{ matrix.cxx }} make test
+
+  wasm-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Build WASM module
+        run: bash wasm/build.sh
+      - name: Run Node.js WASM regression tests
+        run: node wasm/test_wasm.mjs

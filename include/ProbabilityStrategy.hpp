@@ -29,7 +29,7 @@ namespace vflib
 
 			std::map<Node, uint32_t> labelsmap;
 
-			if (!source)
+			if (!source || source->NodeCount() == 0)
 				return;
 
 			out_deg_size = source->OutMaxDegree() + 1;
@@ -49,15 +49,15 @@ namespace vflib
 
 			for (i = 0; i < node_count; i++) {
 				//Reading attributes
-				uint32_t out_deg = source->OutEdgeCount(i);
-				uint32_t in_deg = source->InEdgeCount(i);
-				uint32_t total_deg = in_deg + out_deg;
+				uint32_t out_deg_v = source->OutEdgeCount(i);
+				uint32_t in_deg_v = source->InEdgeCount(i);
+				uint32_t total_deg = in_deg_v + out_deg_v;
 				attr = source->GetNodeAttr(i);
 
 				//td::cout << "\nNode " << i << ": " << out_deg << " - " << in_deg << " - " << total_deg;
 
-				out_deg_counter[out_deg]++;
-				in_deg_counter[in_deg]++;
+				out_deg_counter[out_deg_v]++;
+				in_deg_counter[in_deg_v]++;
 				total_deg_counter[total_deg]++;
 
 				if (labelsmap.count(attr)) {
@@ -95,11 +95,13 @@ namespace vflib
 		}
 
 	public:
-		NodeProbabilityStrategy(ARGraph<Node, Edge>* g2) {
+		NodeProbabilityStrategy(ARGraph<Node, Edge>* g2)
+			: degree(nullptr), out_deg(nullptr), in_deg(nullptr),
+			  degree_size(0), out_deg_size(0), in_deg_size(0) {
 			EvaluateProbabilities(g2);
 		}
 
-		~NodeProbabilityStrategy() {
+		virtual ~NodeProbabilityStrategy() {
 			delete[] out_deg;
 			delete[] in_deg;
 			delete[] degree;
@@ -120,7 +122,7 @@ namespace vflib
 		UniformProbability(ARGraph<Node, Edge>* source) {}
 		double GetProbability(ARGraph<Node, Edge>* g, nodeID_t id)
 		{
-			return 1 / g->NodeCount();
+			return g->NodeCount() > 0 ? (1.0 / g->NodeCount()) : 0.0;
 		}
 	};
 
@@ -136,15 +138,18 @@ namespace vflib
 		virtual ~IsoNodeProbability(){}
 		double GetProbability(ARGraph<Node, Edge>* g, nodeID_t id)
 		{
-			double node_p;
-			uint32_t node_out_deg, node_in_deg, node_deg;
-			Node node_attr;
-			node_out_deg = g->OutEdgeCount(id);
-			node_in_deg = g->InEdgeCount(id);
-			node_deg = node_out_deg + node_in_deg;
-			node_attr = g->GetNodeAttr(id);
-			node_p = this->out_deg[node_out_deg] * this->in_deg[node_in_deg] * this->degree[node_deg] * this->labels[node_attr];
-			return node_p;
+			uint32_t node_out_deg = g->OutEdgeCount(id);
+			uint32_t node_in_deg = g->InEdgeCount(id);
+			uint32_t node_deg = node_out_deg + node_in_deg;
+			if (node_out_deg >= this->out_deg_size ||
+				node_in_deg >= this->in_deg_size ||
+				node_deg >= this->degree_size) {
+				return 0.0;
+			}
+			Node node_attr = g->GetNodeAttr(id);
+			auto it = this->labels.find(node_attr);
+			double label_p = (it != this->labels.end()) ? it->second : 0.0;
+			return this->out_deg[node_out_deg] * this->in_deg[node_in_deg] * this->degree[node_deg] * label_p;
 		}
 	};
 
@@ -160,34 +165,29 @@ namespace vflib
 		virtual ~SubIsoNodeProbability(){}
 		double GetProbability(ARGraph<Node, Edge>* g, nodeID_t id)
 		{
-			double node_p;
-			uint32_t node_out_deg, node_in_deg, node_deg;
-			uint32_t i = 0;
-			Node node_attr;
-			node_out_deg = g->OutEdgeCount(id);
-			node_in_deg = g->InEdgeCount(id);
-			node_deg = node_out_deg + node_in_deg;
-			node_attr = g->GetNodeAttr(id);
+			uint32_t node_out_deg = g->OutEdgeCount(id);
+			uint32_t node_in_deg = g->InEdgeCount(id);
+			uint32_t node_deg = node_out_deg + node_in_deg;
+			Node node_attr = g->GetNodeAttr(id);
 
 			//Sum of probability
-			double out_deg_p_sum, in_deg_p_sum, tot_deg_p_sum;
-			out_deg_p_sum = in_deg_p_sum = tot_deg_p_sum = 0;
+			double out_deg_p_sum = 0.0, in_deg_p_sum = 0.0, tot_deg_p_sum = 0.0;
 
-			for (i = node_out_deg; i < this->out_deg_size; i++) {
+			for (uint32_t i = node_out_deg; i < this->out_deg_size; i++) {
 				out_deg_p_sum += this->out_deg[i];
 			}
 
-			for (i = node_in_deg; i < this->in_deg_size; i++) {
+			for (uint32_t i = node_in_deg; i < this->in_deg_size; i++) {
 				in_deg_p_sum += this->in_deg[i];
 			}
 
-			for (i = node_deg; i < this->degree_size; i++) {
+			for (uint32_t i = node_deg; i < this->degree_size; i++) {
 				tot_deg_p_sum += this->degree[i];
 			}
 
-			node_p = out_deg_p_sum*in_deg_p_sum*tot_deg_p_sum*this->labels[node_attr];
-
-			return node_p;
+			auto it = this->labels.find(node_attr);
+			double label_p = (it != this->labels.end()) ? it->second : 0.0;
+			return out_deg_p_sum * in_deg_p_sum * tot_deg_p_sum * label_p;
 		}
 	};
 

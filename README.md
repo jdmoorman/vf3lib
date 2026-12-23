@@ -4,10 +4,29 @@ vf3lib is a software library containing all the currently published versions of 
 This library, written in C++11, contains the official implementations of VF2-Plus, VF3, VF3L, VF3P realized by the authors.
 The latest version of vf3lib includes new graph loaders and the parallel versions of VF3L (VF3P), designed to effectively speed-up the algorithm on multicore architectures.
 
-The library is allows to solve: 
+The library allows solving:
 * Graph Isomorphism
-* Subgraph Isomorphism, also knwon as **node-induced**
+* Subgraph Isomorphism, also known as **node-induced**
 * Monomorphism (Non-induced subgraph isomorphism), also known as **edge-induced**
+
+## Fork Enhancements (Bug Fixes, Edge Labels & WebAssembly)
+
+This maintained fork of `MiviaLab/vf3lib` adds:
+- **Performance & correctness fixes:**
+  - Fixed $O(N^2)$ node-cursor and $O(d^2)$ edge-cursor bugs in `ARGEdit` (`GetNodeAttr`, `OutEdgeCount`, `GetOutEdge`) plus broken `ARGEdit(ARGraph&)` / `ARGEdit(ARGLoader&)` constructors.
+  - Fixed memory leaks and `calloc`/`delete[]` UB in `VF3LightSubState`, `VF3SubState`, `VF3NodeSorter`, and `RINodeSorter`, plus missing virtual destructors in `State`, `MatchingVisitor`, `MatchingEngine`, `NodeProbabilityStrategy`, and `Stack`.
+  - Fixed disconnected-pattern crash in `VF3NodeSorter::SortNodes` and inherited label-class collisions in `NodeClassifier::GenerateClasses` (and `classes_count` in `main.cpp`).
+  - Fixed `VF3P` (`ParallelMatchingEngine` / `VF3ParallelSubState`): thread-safe atomic `solCount` and mutex-guarded solution storage, `solutions.clear()` in `ResetSolutionCounter()`, commented-out `!edgeInduced` guard + missing `edgeInduced` copy/assignment + `-e` CLI flag, and Linux-only `pthread_setaffinity_np` guard.
+  - Modernized C++17 portability: removed deprecated `<strstream>`, fixed `EdgeStreamARGLoader` hardcoded `Empty` edge type, added missing `#include <map>` in `ARGraph.hpp`, and changed `Error.hpp` to throw `std::runtime_error` instead of calling `exit(1)`.
+- **Edge-labeled CLI targets:** `make edge-labeled` builds `bin/vf3_el`, `bin/vf3l_el`, and `bin/vf3p_el` (`-DVF3_EDGE_LABELS`).
+- **In-memory loader (`include/loaders/MemoryARGLoader.hpp`):** zero-text-parsing vector-backed `ARGLoader` for C++ and WebAssembly callers.
+- **ASan/UBSan regression test suite:** `make test` (supports `CXX=g++` and `CXX=clang++`).
+- **WebAssembly (Emscripten) build (`wasm/`):**
+  ```bash
+  bash wasm/build.sh
+  node wasm/test_wasm.mjs
+  ```
+  Produces an ES module (`wasm/dist/vf3.mjs` + `wasm/dist/vf3.wasm` + `wasm/dist/vf3.d.ts`) supporting `vf3` and `vf3l`, node & edge labels, induced/edge-induced and directed/undirected matching, `maxSolutions` / `timeoutMs` limits, and optional search-tree tracing for visualization.
 
 ## References
 

@@ -2,4 +2,7 @@
 *.nfs*
 *.out
 *.json
+!wasm/package.json
 bin/vf*
+bin/test_vf3
+wasm/dist/

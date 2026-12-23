@@ -89,11 +89,10 @@ namespace vflib
 
 			nodeCount = pattern->NodeCount();
 			std::vector<nodeID_t> sorted;
+			if (nodeCount == 0)
+				return sorted;
 			std::vector<RISortingNode*> nodes(nodeCount);
-			std::vector<RISortingNode*> candidates; //Node candidate for the addition
 			std::vector<RISortingNode*>::iterator candidate_it;
-			std::vector<RISortingNode*>::iterator max_node;
-			std::vector<RISortingNode*>::iterator start_it;
 
 			for (i = 0; i < nodeCount; i++)
 			{
@@ -101,8 +100,7 @@ namespace vflib
 			}
 
 			//Getting the element with the maximum degree
-			candidate_it = min_element(nodes.begin(), nodes.end(), CompareNodeDegree());
-			start_it = nodes.begin();
+			candidate_it = std::min_element(nodes.begin(), nodes.end(), CompareNodeDegree());
 
 			for (n = 0; n < nodeCount; n++)
 			{
@@ -142,8 +140,11 @@ namespace vflib
 					}
 				}
 
-				candidate_it = min_element(nodes.begin(), nodes.end(), CompareCandidates<RISortingNode>());
+				candidate_it = std::min_element(nodes.begin(), nodes.end(), CompareCandidates<RISortingNode>());
 			}
+
+			for (i = 0; i < nodeCount; i++)
+				delete nodes[i];
 
 			return sorted;
 		}

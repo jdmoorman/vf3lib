@@ -76,8 +76,8 @@ namespace vflib
 		};
 
 		nNode *nodes;		/**<List of nodes */
-		nNode *lastNode;	/**<Last inserted node */
-		eNode *lastEdge;	/**<Last inserted edge */
+		mutable nNode *lastNode;	/**<Last accessed/inserted node */
+		eNode *lastEdge;	/**<Last accessed/inserted edge */
 	};
 
 	/**
@@ -114,8 +114,8 @@ namespace vflib
 		{
 			for (i = 0; i < g.OutEdgeCount(n); i++)
 			{
-				void *attr;
-				nodeID_t n2 = g.GetOutEdge(n, i, &attr);
+				Edge attr;
+				nodeID_t n2 = g.GetOutEdge(n, i, attr);
 				InsertEdge(n, n2, attr);
 			}
 		}
@@ -137,13 +137,16 @@ namespace vflib
 		nodeID_t n;
 
 		for (n = 0; n < g.NodeCount(); n++)
-			InsertNode(g.GetNodeAttr(n));
+		{
+			Node nattr = g.GetNodeAttr(n);
+			InsertNode(nattr);
+		}
 		
 		for (n = 0; n < g.NodeCount(); n++)
 		{
 			for (i = 0; i < g.OutEdgeCount(n); i++)
 			{
-				Edge *attr;
+				Edge attr;
 				nodeID_t n2 = g.GetOutEdge(n, i, &attr);
 				InsertEdge(n, n2, attr);
 			}
@@ -202,6 +205,7 @@ namespace vflib
 			n = n->next;
 		if (n == NULL)
 			error("Inconsistent data");
+		lastNode = n;
 		return n->attr;
 	}
 
@@ -221,6 +225,7 @@ namespace vflib
 			n = n->next;
 		if (n == NULL)
 			error("Inconsistent data");
+		lastNode = n;
 		return n->count;
 	}
 
@@ -247,7 +252,7 @@ namespace vflib
 		uint32_t pos = 0;
 
 		if (lastEdge != NULL && lastEdge->from == id &&
-			lastEdge->pos >= 0 && lastEdge->pos <= i)
+			lastEdge->pos != (uint32_t)-1 && lastEdge->pos <= i)
 		{
 			e = lastEdge;
 			pos = e->pos;
@@ -263,6 +268,7 @@ namespace vflib
 		if (e == NULL)
 			error("Inconsistent data");
 
+		e->pos = pos;
 		if (pattr != NULL)
 			*pattr = e->attr;
 		lastNode = n;

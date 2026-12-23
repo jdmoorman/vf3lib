@@ -70,6 +70,7 @@ protected:
 	std::vector<std::thread> pool;
 	std::atomic<int32_t> statesToBeExplored;
 	Stack<VFState*>* globalStateStack;
+	std::mutex solutionMutex;
 	struct timeval time;
 
 	virtual void PreMatching(VFState* s){};
@@ -141,17 +142,20 @@ protected:
 				gettimeofday(&(this->fist_solution_time),NULL);
 			}
 
-			//threadSolutionCount[thread_id]++;
 			solCount++;
-			if(storeSolutions)
+			if(storeSolutions || visit)
 			{
-				MatchingSolution sol;
-				s->GetCoreSet(sol);
-				solutions.push_back(sol);
-			}
-			if (visit)
-			{
-				return (*visit)(*s);
+				std::lock_guard<std::mutex> lock(solutionMutex);
+				if(storeSolutions)
+				{
+					MatchingSolution sol;
+					s->GetCoreSet(sol);
+					solutions.push_back(std::move(sol));
+				}
+				if (visit)
+				{
+					return (*visit)(*s);
+				}
 			}
 			return true;
 		}
@@ -179,7 +183,7 @@ protected:
 		PutState(s1, thread_id);
 	}
 
-#ifndef WIN32
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
 	void SetAffinity(int cpu, pthread_t handle)
 	{
 		cpu_set_t cpuset;
@@ -223,12 +227,12 @@ public:
 #endif
 		}
 
-	~ParallelMatchingEngine()
+	~ParallelMatchingEngine() override
 	{
 		delete globalStateStack;
 	}
 
-	bool FindAllMatchings(VFState& s)
+	bool FindAllMatchings(VFState& s) override
 	{
 		statesToBeExplored++;
 		PreMatching(&s);
@@ -250,22 +254,7 @@ public:
 		JoinPool();
 		gettimeofday(&(this->exit_time),NULL);
 #ifdef VERBOSE
-		//Getting higher End Of Search Time
-		/*double maxEOFTime = 0;
-		double actualEOFTime = 0;
-		struct timeval maxtime;
-		for(int i=0; i<numThreads; i++)
-		{
-			actualEOFTime = GetElapsedTime(pool_time, thEndOfSearchTime[i]);
-			if(actualEOFTime > maxEOFTime)
-			{
-				maxEOFTime = actualEOFTime;
-				maxtime = thEndOfSearchTime[i];
-			}
-		}*/
-
 		std::cout<<"Pool Started: "<<GetElapsedTime(start_time, pool_time)<<std::endl;
-		//std::cout<<"Last Thread Stopped: "<<maxEOFTime<<std::endl;
 		std::cout<<"Pool Closed: "<<GetElapsedTime(pool_time, eos_time)<<std::endl;
 		std::cout<<"Pool Closed: "<<GetElapsedTime(eos_time, exit_time)<<std::endl;
 #endif
@@ -276,10 +265,11 @@ public:
 		return pool.size();
 	}
 
-	void ResetSolutionCounter()
+	void ResetSolutionCounter() override
 	{
 		solCount = 0;
-		endThreadCount=0;
+		solutions.clear();
+		endThreadCount = 0;
 		once = false;
 	}
 
@@ -289,7 +279,7 @@ public:
 		for (size_t i = 0; i < numThreads; ++i)
 		{
 			pool[i] = std::thread([this, i] { this->Run(i); });
-#ifndef WIN32
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
 			//If cpu is not -1 set the thread affinity starting from the cpu
 			if (current_cpu > -1)
 			{

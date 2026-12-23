@@ -128,25 +128,25 @@ namespace vflib
 		t1in_len = new uint32_t[n1 + 1];
 		t1out_len = new uint32_t[n1 + 1];
 
-		termin1 = (uint32_t*)calloc(n1, sizeof(uint32_t));
-		termout1 = (uint32_t*)calloc(n1, sizeof(uint32_t));
-		new1 = (uint32_t*)calloc(n1, sizeof(uint32_t));
+		termin1 = new uint32_t[n1]();
+		termout1 = new uint32_t[n1]();
+		new1 = new uint32_t[n1]();
 
-		t1both_len_c = (uint32_t**)malloc((n1 + 1) * sizeof(uint32_t*));
-		t1in_len_c = (uint32_t**)malloc((n1 + 1) * sizeof(uint32_t*));
-		t1out_len_c = (uint32_t**)malloc((n1 + 1) * sizeof(uint32_t*));
+		t1both_len_c = new uint32_t*[n1 + 1];
+		t1in_len_c = new uint32_t*[n1 + 1];
+		t1out_len_c = new uint32_t*[n1 + 1];
 
-		termin1_c = (uint32_t**)malloc(n1 * sizeof(uint32_t*));
-		termout1_c = (uint32_t**)malloc(n1 * sizeof(uint32_t*));
-		new1_c = (uint32_t**)malloc(n1 * sizeof(uint32_t*));
+		termin1_c = new uint32_t*[n1];
+		termout1_c = new uint32_t*[n1];
+		new1_c = new uint32_t*[n1];
 
-		core_len_c = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-		t2both_len_c = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-		t2in_len_c = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-		t2out_len_c = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-		termout2_c = new uint32_t[classes_count];
-		termin2_c = new uint32_t[classes_count];
-		new2_c = new uint32_t[classes_count];
+		core_len_c = new uint32_t[classes_count]();
+		t2both_len_c = new uint32_t[classes_count]();
+		t2in_len_c = new uint32_t[classes_count]();
+		t2out_len_c = new uint32_t[classes_count]();
+		termout2_c = new uint32_t[classes_count]();
+		termin2_c = new uint32_t[classes_count]();
+		new2_c = new uint32_t[classes_count]();
 
 		in_2 = new nodeID_t[n2];
 		out_2 = new nodeID_t[n2];
@@ -157,13 +157,13 @@ namespace vflib
 		for (i = 0; i <= n1; i++)
 		{
 			if (i < n1) {
-				termin1_c[i] = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-				termout1_c[i] = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-				new1_c[i] = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
+				termin1_c[i] = new uint32_t[classes_count]();
+				termout1_c[i] = new uint32_t[classes_count]();
+				new1_c[i] = new uint32_t[classes_count]();
 			}
-			t1both_len_c[i] = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-			t1in_len_c[i] = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
-			t1out_len_c[i] = (uint32_t*)calloc(classes_count, sizeof(uint32_t));
+			t1both_len_c[i] = new uint32_t[classes_count]();
+			t1in_len_c[i] = new uint32_t[classes_count]();
+			t1out_len_c[i] = new uint32_t[classes_count]();
 		}
 
 		for (i = 0; i < n2; i++)

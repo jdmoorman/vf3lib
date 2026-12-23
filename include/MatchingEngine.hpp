@@ -55,7 +55,7 @@ namespace vflib
 		*/
 		virtual bool operator()(VFState& state) = 0;
 
-		virtual ~MatchingVisitor();
+		virtual ~MatchingVisitor() = default;
 	};
 
 	template <typename VFState >
@@ -68,7 +68,7 @@ namespace vflib
 		*/
 		std::vector<MatchingSolution> solutions;
 		MatchingVisitor<VFState> *visit;
-		uint32_t solCount;
+		std::atomic<size_t> solCount;
 		bool storeSolutions;
 		struct timeval fist_solution_time;
 		bool edgeInduced;
@@ -79,9 +79,19 @@ namespace vflib
 
 	public:
 		MatchingEngine(bool storeSolutions = false, bool edgeInduced = false): visit(NULL), 
-			solCount(0), edgeInduced(edgeInduced), storeSolutions(storeSolutions){};
+			solCount(0), storeSolutions(storeSolutions), edgeInduced(edgeInduced)
+		{
+			fist_solution_time.tv_sec = 0;
+			fist_solution_time.tv_usec = 0;
+		};
 
-		MatchingEngine(MatchingVisitor<VFState> *visit, bool storeSolutions = false, bool edgeInduced = false) : visit(visit), solCount(0), edgeInduced(edgeInduced), storeSolutions(storeSolutions) {}
+		MatchingEngine(MatchingVisitor<VFState> *visit, bool storeSolutions = false, bool edgeInduced = false) : visit(visit), solCount(0), storeSolutions(storeSolutions), edgeInduced(edgeInduced)
+		{
+			fist_solution_time.tv_sec = 0;
+			fist_solution_time.tv_usec = 0;
+		}
+
+		virtual ~MatchingEngine() = default;
 
 #ifdef TRACE
 		inline void FlushTrace()
@@ -97,7 +107,7 @@ namespace vflib
 		}
 		#endif
 
-		inline size_t GetSolutionsCount() { return (size_t)solCount; }
+		inline size_t GetSolutionsCount() { return solCount.load(); }
 		
 		inline void GetSolutions(std::vector<MatchingSolution>& sols)
 		{

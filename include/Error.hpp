@@ -22,25 +22,30 @@
 #ifndef ERROR_H
 #define ERROR_H
 
-#include <stddef.h>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdio>
+#include <stdexcept>
 #include <string>
-#include <stdarg.h>
 
   /**
   * @fn error
-  * @brief Prints an error message and exits the program.
-  * @details The syntax is the same of printf,
-  *	except that a trailing \n is automatically appended.
+  * @brief Formats an error message and throws std::runtime_error.
+  * @details The syntax is the same as printf.
   */
-void error (std::string msg, ...)
-	{
-		va_list ap;
-		va_start(ap, msg);
-		fprintf(stderr, "ERROR: ");
-		vfprintf(stderr, (char *)msg.data(), ap);
-		fprintf(stderr, "\n");
-		va_end(ap);
-		exit(1);
-	}
+inline void error(const char* msg, ...)
+{
+	char buf[1024];
+	va_list ap;
+	va_start(ap, msg);
+	std::vsnprintf(buf, sizeof(buf), msg, ap);
+	va_end(ap);
+	throw std::runtime_error(std::string(buf));
+}
+
+inline void error(const std::string& msg)
+{
+	throw std::runtime_error(msg);
+}
 
 #endif

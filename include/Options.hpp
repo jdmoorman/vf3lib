@@ -84,9 +84,9 @@ bool GetOptions(Options &opt, int argc, char **argv)
 	* -v Verbose: show all time
 	*/
 #ifdef VF3P
-	std::string optionstring = ":a:c:t:r:f:h:l:sukv";
+	std::string optionstring = ":a:c:t:r:f:h:l:suekv";
 #else
-  std::string optionstring = ":r:f:suveF";
+	std::string optionstring = ":r:f:suveF";
 #endif
 
 	char option;
