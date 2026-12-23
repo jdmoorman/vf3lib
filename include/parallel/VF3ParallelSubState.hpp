@@ -258,12 +258,21 @@ void VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
 
   if (classes_count > 1)
   {
-    m->has_class_buckets = true;
-    m->class_nodes.resize(classes_count);
-    for (nodeID_t v = 0; v < n2; ++v)
+    uint32_t num_roots = 0;
+    for (nodeID_t u = 0; u < n1; ++u)
     {
-      if (class_2[v] < classes_count)
-        m->class_nodes[class_2[v]].push_back(v);
+      if (m->all_preds[u].empty())
+        ++num_roots;
+    }
+    if (num_roots > 1)
+    {
+      m->has_class_buckets = true;
+      m->class_nodes.resize(classes_count);
+      for (nodeID_t v = 0; v < n2; ++v)
+      {
+        if (class_2[v] < classes_count)
+          m->class_nodes[class_2[v]].push_back(v);
+      }
     }
   }
 
@@ -278,8 +287,6 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
 {
   const nodeID_t curr_n1 = order[core_len];
   const uint32_t c = class_1[curr_n1];
-  const uint32_t min_in1 = g1->InEdgeCount(curr_n1);
-  const uint32_t min_out1 = g1->OutEdgeCount(curr_n1);
   const auto& preds = meta->all_preds[curr_n1];
 
   if(!preds.empty())
@@ -323,8 +330,7 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
       while(last_candidate_index < pred_set_size)
       {
         nodeID_t cand = nbrs[last_candidate_index];
-        if(core_2[cand] == NULL_NODE && class_2[cand] == c &&
-           g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+        if(core_2[cand] == NULL_NODE && class_2[cand] == c)
         {
           *pn1 = curr_n1;
           *pn2 = cand;
@@ -341,8 +347,7 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
       while(last_candidate_index < pred_set_size)
       {
         nodeID_t cand = nbrs[last_candidate_index];
-        if(core_2[cand] == NULL_NODE && class_2[cand] == c &&
-           g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+        if(core_2[cand] == NULL_NODE && class_2[cand] == c)
         {
           *pn1 = curr_n1;
           *pn2 = cand;
@@ -365,8 +370,7 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
     while (last_candidate_index < bsz)
     {
       nodeID_t cand = bucket[last_candidate_index];
-      if (core_2[cand] == NULL_NODE &&
-          g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+      if (core_2[cand] == NULL_NODE)
       {
         *pn1 = curr_n1;
         *pn2 = cand;
@@ -384,8 +388,7 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
       prev_n2++;
 
     while (prev_n2 < n2 &&
-           (core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c ||
-            g2->InEdgeCount(prev_n2) < min_in1 || g2->OutEdgeCount(prev_n2) < min_out1))
+           (core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c))
     {
       prev_n2++;
     }

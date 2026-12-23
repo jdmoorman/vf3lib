@@ -112,22 +112,30 @@ namespace vflib
 		dir = new nodeDir_t[n1];
 		predecessors = new nodeID_t[n1];
 		all_preds = new std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>>(n1);
+		class_nodes = nullptr;
+
+		ComputeFirstGraphTraversing();
 
 		if (classes_count > 1)
 		{
-			class_nodes = new std::vector<std::vector<nodeID_t>>(classes_count);
-			for (nodeID_t v = 0; v < n2; ++v)
+			uint32_t num_roots = 0;
+			for (nodeID_t u = 0; u < n1; ++u)
 			{
-				if (class_2[v] < classes_count)
-					(*class_nodes)[class_2[v]].push_back(v);
+				if ((*all_preds)[u].empty())
+					++num_roots;
+			}
+			// Only pre-bucket target classes for disconnected patterns (multiple root scans);
+			// for connected patterns the single depth-0 scan already visits class_2 once in O(N).
+			if (num_roots > 1)
+			{
+				class_nodes = new std::vector<std::vector<nodeID_t>>(classes_count);
+				for (nodeID_t v = 0; v < n2; ++v)
+				{
+					if (class_2[v] < classes_count)
+						(*class_nodes)[class_2[v]].push_back(v);
+				}
 			}
 		}
-		else
-		{
-			class_nodes = nullptr;
-		}
-
-		ComputeFirstGraphTraversing();
 	}
 
 
@@ -253,8 +261,6 @@ namespace vflib
 	{
 		const nodeID_t curr_n1 = order[core_len];
 		const uint32_t c = class_1[curr_n1];
-		const uint32_t min_in1 = g1->InEdgeCount(curr_n1);
-		const uint32_t min_out1 = g1->OutEdgeCount(curr_n1);
 		const auto& preds = (*all_preds)[curr_n1];
 
 		if (!preds.empty())
@@ -299,8 +305,7 @@ namespace vflib
 				while (last_candidate_index < pred_set_size)
 				{
 					nodeID_t cand = nbrs[last_candidate_index];
-					if (core_2[cand] == NULL_NODE && class_2[cand] == c &&
-						g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+					if (core_2[cand] == NULL_NODE && class_2[cand] == c)
 					{
 						*pn1 = curr_n1;
 						*pn2 = cand;
@@ -317,8 +322,7 @@ namespace vflib
 				while (last_candidate_index < pred_set_size)
 				{
 					nodeID_t cand = nbrs[last_candidate_index];
-					if (core_2[cand] == NULL_NODE && class_2[cand] == c &&
-						g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+					if (core_2[cand] == NULL_NODE && class_2[cand] == c)
 					{
 						*pn1 = curr_n1;
 						*pn2 = cand;
@@ -341,8 +345,7 @@ namespace vflib
 			while (last_candidate_index < bsz)
 			{
 				nodeID_t cand = bucket[last_candidate_index];
-				if (core_2[cand] == NULL_NODE &&
-					g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+				if (core_2[cand] == NULL_NODE)
 				{
 					*pn1 = curr_n1;
 					*pn2 = cand;
@@ -360,8 +363,7 @@ namespace vflib
 				prev_n2++;
 
 			while (prev_n2 < n2 &&
-				(core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c ||
-				 g2->InEdgeCount(prev_n2) < min_in1 || g2->OutEdgeCount(prev_n2) < min_out1))
+				(core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c))
 			{
 				prev_n2++;
 			}
