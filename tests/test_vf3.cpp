@@ -443,31 +443,70 @@ void test_self_loops_and_edge_label_ordering() {
     ARGraph<int32_t, int32_t> pb(&pb_l);
     REQUIRE(!pb.HasSelfLoops());
 
-    auto count_vf3l_and_p = [&](ARGraph<int32_t, int32_t>& patt, bool edge_induced) -> size_t {
-        NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+    auto count_all_states = [&](ARGraph<int32_t, int32_t>& patt, ARGraph<int32_t, int32_t>& tgt, bool edge_induced) -> size_t {
+        NodeClassifier<int32_t, int32_t> tc(&tgt), pc(&patt, tc);
         auto cp = pc.GetClasses(), ct = tc.GetClasses();
-        VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&targ);
+        VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&tgt);
         auto ord = sorter.SortNodes(&patt);
+
+        using S3 = VF3SubState<int32_t, int32_t, int32_t, int32_t>;
+        S3 s3(&patt, &tgt, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+        MatchingEngine<S3> me3(false);
+        me3.FindAllMatchings(s3);
+
         using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
-        SL sl(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+        SL sl(&patt, &tgt, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
         MatchingEngine<SL> mel(false);
         mel.FindAllMatchings(sl);
 
         using SP = VF3ParallelSubState<int32_t, int32_t, int32_t, int32_t>;
-        SP sp(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+        SP sp(&patt, &tgt, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
         ParallelMatchingEngine<SP> mep(2, false, -1);
         mep.FindAllMatchings(sp);
+
+        REQUIRE(me3.GetSolutionsCount() == mel.GetSolutionsCount());
         REQUIRE(mel.GetSolutionsCount() == mep.GetSolutionsCount());
         return mel.GetSolutionsCount();
     };
 
     // Pattern A has self-loop 0->0(7), 0->1(1): in induced mode, node 1 has self-loop 1->1(9) so (0->0,1->1) fails induced!
-    REQUIRE(count_vf3l_and_p(pa, false) == 0);
+    REQUIRE(count_all_states(pa, targ, false) == 0);
     // In monomorphism mode, (0->0, 1->1) is valid (extra self-loop on 1 is allowed)!
-    REQUIRE(count_vf3l_and_p(pa, true) == 1);
+    REQUIRE(count_all_states(pa, targ, true) == 1);
     // Pattern B (0->1, no self-loops): 0 induced (both 0 and 1 have self-loops), 2 monomorphism (0->1 and 1->2)
-    REQUIRE(count_vf3l_and_p(pb, false) == 0);
-    REQUIRE(count_vf3l_and_p(pb, true) == 2);
+    REQUIRE(count_all_states(pb, targ, false) == 0);
+    REQUIRE(count_all_states(pb, targ, true) == 2);
+
+    // Pattern C: wrong self-loop edge label 0->0(99) -> 0 matches in both modes across all states
+    MemoryARGLoader<int32_t, int32_t> pc_l({0, 0}, {0, 0}, {1, 0}, {1, 99}, false, false);
+    ARGraph<int32_t, int32_t> pc(&pc_l);
+    REQUIRE(count_all_states(pc, targ, false) == 0);
+    REQUIRE(count_all_states(pc, targ, true) == 0);
+
+    // Randomized directed graphs with diagonal self-loops: VF3, VF3L, VF3P must agree exactly
+    {
+        uint64_t rng = 0x9e3779b97f4a7c15ULL;
+        auto next_u32 = [&]() -> uint32_t {
+            rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+            return static_cast<uint32_t>((rng * 0x2545F4914F6CDD1DULL) >> 32);
+        };
+        for (int trial = 0; trial < 15; ++trial) {
+            std::vector<int32_t> pl(5, 0), tl2(10, 0);
+            std::vector<nodeID_t> ps, pd, ts, td;
+            std::vector<int32_t> pe, te;
+            for (nodeID_t u = 0; u < 5; ++u)
+                for (nodeID_t v = 0; v < 5; ++v)
+                    if ((next_u32() % 100) < 40) { ps.push_back(u); pd.push_back(v); pe.push_back(1); }
+            for (nodeID_t u = 0; u < 10; ++u)
+                for (nodeID_t v = 0; v < 10; ++v)
+                    if ((next_u32() % 100) < 60) { ts.push_back(u); td.push_back(v); te.push_back(1); }
+            MemoryARGLoader<int32_t, int32_t> rpl(pl, ps, pd, pe, false, false);
+            MemoryARGLoader<int32_t, int32_t> rtl(tl2, ts, td, te, false, false);
+            ARGraph<int32_t, int32_t> rp(&rpl), rt(&rtl);
+            count_all_states(rp, rt, false);
+            count_all_states(rp, rt, true);
+        }
+    }
 
     // Edge-label-aware SubIsoNodeProbability: rare edge label 99 should be prioritized first
     std::vector<int32_t> el_nl(100, 0);

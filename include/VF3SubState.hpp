@@ -608,7 +608,13 @@ namespace vflib
 		{
 			other1 = g1->GetOutEdge(node1, i, eattr1);
 			c_other = class_1[other1];
-			if (core_1[other1] != NULL_NODE)
+			if (other1 == node1)
+			{
+				if (!g2->HasEdge(node2, node2, eattr2) ||
+					!ef(eattr1, eattr2))
+					return false;
+			}
+			else if (core_1[other1] != NULL_NODE)
 			{
 				other2 = core_1[other1];
 				if (!g2->HasEdge(node2, other2, eattr2) ||
@@ -637,6 +643,12 @@ namespace vflib
 		{
 			other2 = g2->GetOutEdge(node2, i);
 			c_other = class_2[other2];
+			if (other2 == node2)
+			{
+				if (!edgeInduced && !g1->HasEdge(node1, node1))
+					return false;
+				continue;
+			}
 			if (core_2[other2] != NULL_NODE)
 			{
 				if(!edgeInduced)
@@ -669,6 +681,8 @@ namespace vflib
 		{
 			other2 = g2->GetInEdge(node2, i);
 			c_other = class_2[other2];
+			if (other2 == node2)
+				continue;
 			if (core_2[other2] != NULL_NODE)
 			{
 				if(!edgeInduced)
