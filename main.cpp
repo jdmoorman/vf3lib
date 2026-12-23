@@ -70,6 +70,7 @@ int32_t main(int32_t argc, char** argv)
 	double totalExecTime = 0.0;
 	double timeFirst = 0.0;
 	int rep = 0;
+	uint64_t reportedCount = 0;
 	do
 	{
 		rep++;
@@ -78,6 +79,43 @@ int32_t main(int32_t argc, char** argv)
 
 		if (fast_ok)
 		{
+#if defined(VF3L) || defined(VF3P)
+			if (opt.validateMCSP)
+			{
+				auto vr = ValidateCandidates(&patt_graph, &targ_graph, opt.edgeInduced, false);
+				reportedCount = vr.signal_nodes.size();
+			}
+			else if (opt.nodeCover)
+			{
+				auto ncr = MatchNodeCoverMonomorphism(&patt_graph, &targ_graph, false);
+				reportedCount = ncr.total_count;
+			}
+			else
+			{
+				VF3NodeSorter<data_t, edge_t, SubIsoNodeProbability<data_t, edge_t>> sorter(&targ_graph);
+				std::vector<nodeID_t> sorted = sorter.SortNodes(&patt_graph);
+				SymmetryConstraints sym;
+				const std::vector<std::vector<nodeID_t>>* sym_ptr = nullptr;
+				if (opt.symmetryBreaking)
+				{
+					sym = ComputeSymmetryConstraints(&patt_graph, sorted);
+					if (sym.has_constraints)
+						sym_ptr = &sym.sym_lt;
+				}
+				state_t s0(&patt_graph, &targ_graph, class_patt.data(), class_targ.data(),
+					classes_count, sorted.data(), opt.edgeInduced, sym_ptr);
+
+				if (opt.firstOnly)
+					me->FindFirstMatching(s0);
+				else
+					me->FindAllMatchings(s0);
+
+				uint64_t raw = static_cast<uint64_t>(me->GetSolutionsCount());
+				reportedCount = (opt.symmetryBreaking && !opt.uniqueEmbeddings && !opt.firstOnly && !sym.aut_overflow)
+					? (raw * sym.aut_size)
+					: raw;
+			}
+#else
 			VF3NodeSorter<data_t, edge_t, SubIsoNodeProbability<data_t, edge_t>> sorter(&targ_graph);
 			std::vector<nodeID_t> sorted = sorter.SortNodes(&patt_graph);
 			state_t s0(&patt_graph, &targ_graph, class_patt.data(), class_targ.data(),
@@ -87,18 +125,20 @@ int32_t main(int32_t argc, char** argv)
 				me->FindFirstMatching(s0);
 			else
 				me->FindAllMatchings(s0);
+			reportedCount = static_cast<uint64_t>(me->GetSolutionsCount());
+#endif
 		}
 
 		auto iter_end = Clock::now();
 		totalExecTime += elapsedSec(iter_start, iter_end);
-		if (!opt.firstOnly && me->GetSolutionsCount() > 0)
+		if (!opt.firstOnly && !opt.nodeCover && !opt.validateMCSP && me->GetSolutionsCount() > 0)
 			timeFirst += elapsedSec(iter_start, me->GetFirstSolutionTime());
 	} while (totalExecTime < opt.repetitionTimeLimit);
 
 	double timeAll = totalExecTime / rep;
-	timeFirst = opt.firstOnly ? timeAll : (timeFirst / rep);
+	timeFirst = (opt.firstOnly || opt.nodeCover || opt.validateMCSP) ? timeAll : (timeFirst / rep);
 
-	if (opt.storeSolutions)
+	if (opt.storeSolutions && !opt.nodeCover && !opt.validateMCSP)
 	{
 		std::vector<MatchingSolution> solutions;
 		me->GetSolutions(solutions);
@@ -107,6 +147,6 @@ int32_t main(int32_t argc, char** argv)
 			std::cout << me->SolutionToString(sol) << std::endl;
 	}
 
-	std::cout << me->GetSolutionsCount() << " " << timeFirst << " " << timeAll << std::endl;
+	std::cout << reportedCount << " " << timeFirst << " " << timeAll << std::endl;
 	return 0;
 }

@@ -32,6 +32,10 @@ struct OptionStructure
 	std::string format = "vf";
 	float repetitionTimeLimit = 1.0f;
 	bool edgeInduced = false;
+	bool symmetryBreaking = false;
+	bool uniqueEmbeddings = false;
+	bool nodeCover = false;
+	bool validateMCSP = false;
 };
 
 using Options = OptionStructure;
@@ -42,16 +46,16 @@ inline void PrintUsage()
 #ifdef VF3P
 	outstring += "-c [start cpu] -t [# of threads] -a [version id] -h [SSR high limit] -l [local stack limit] ";
 #endif
-	outstring += "-u -s -e -f [graph format]";
+	outstring += "-u -s -e -y -U -C -M -f [graph format]";
 	std::cout << outstring << std::endl;
 }
 
 inline bool GetOptions(Options& opt, int argc, char** argv)
 {
 #ifdef VF3P
-	const char* optionstring = ":a:c:t:r:f:h:l:suev";
+	const char* optionstring = ":a:c:t:r:f:h:l:suevyUCM";
 #else
-	const char* optionstring = ":r:f:suveF";
+	const char* optionstring = ":r:f:suveFyUCM";
 #endif
 
 	int option;
@@ -72,6 +76,10 @@ inline bool GetOptions(Options& opt, int argc, char** argv)
 			case 'u': opt.undirected = true; break;
 			case 'v': opt.verbose = true; break;
 			case 'f': opt.format = std::string(optarg); break;
+			case 'y': opt.symmetryBreaking = true; break;
+			case 'U': opt.symmetryBreaking = true; opt.uniqueEmbeddings = true; break;
+			case 'C': opt.nodeCover = true; opt.edgeInduced = true; break;
+			case 'M': opt.validateMCSP = true; break;
 #ifndef VF3P
 			case 'F': opt.firstOnly = true; break;
 #endif

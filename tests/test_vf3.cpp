@@ -9,10 +9,12 @@
 #include <vector>
 
 #include "ARGraph.hpp"
+#include "CandidateValidator.hpp"
 #include "Error.hpp"
 #include "FastCheck.hpp"
 #include "MatchingEngine.hpp"
 #include "NodeClassifier.hpp"
+#include "NodeCoverMatcher.hpp"
 #include "ProbabilityStrategy.hpp"
 #include "SymmetryBreaker.hpp"
 #include "VF3LightSubState.hpp"
@@ -619,6 +621,234 @@ void test_symmetry_breaking() {
     std::cout << "[PASS] test_symmetry_breaking" << std::endl;
 }
 
+// 14. Node-Cover monomorphism counting & compact solutions (verified against brute-force VF3L)
+void test_node_cover_matching() {
+    auto verify_nc = [](ARGraph<int32_t, int32_t>& patt, ARGraph<int32_t, int32_t>& targ) {
+        NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+        auto cp = pc.GetClasses(), ct = tc.GetClasses();
+        VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&targ);
+        auto ord = sorter.SortNodes(&patt);
+
+        using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
+        SL sl(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), /*edgeInduced=*/true);
+        MatchingEngine<SL> mel(false);
+        mel.FindAllMatchings(sl);
+        uint64_t expected = mel.GetSolutionsCount();
+
+        auto nc = MatchNodeCoverMonomorphism(&patt, &targ, /*store_compact_solutions=*/true);
+        REQUIRE(nc.total_count == expected);
+        uint64_t sum_compact = 0;
+        for (const auto& cs : nc.compact_solutions) {
+            REQUIRE(cs.cover_mapping.size() == nc.cover_size);
+            REQUIRE(cs.leaf_candidates.size() == nc.indep_size);
+            sum_compact += cs.count;
+        }
+        REQUIRE(sum_compact == expected);
+        return nc;
+    };
+
+    // Build a deterministic attributed directed graph (N=25, ~110 edges, 2 node labels, 2 edge labels)
+    const uint32_t N = 25;
+    std::vector<int32_t> tnl(N);
+    std::vector<nodeID_t> ts, td;
+    std::vector<int32_t> tel;
+    uint32_t seed = 1337u;
+    auto next_rng = [&]() { seed = seed * 1664525u + 1013904223u; return seed; };
+    for (uint32_t i = 0; i < N; ++i) tnl[i] = (next_rng() % 3 == 0) ? 1 : 0;
+    for (uint32_t i = 0; i < N; ++i) {
+        for (uint32_t j = 0; j < N; ++j) {
+            if (i != j && (next_rng() % 5 == 0)) {
+                ts.push_back(i); td.push_back(j);
+                tel.push_back((next_rng() % 3 == 0) ? 2 : 1);
+            }
+        }
+    }
+    MemoryARGLoader<int32_t, int32_t> tload(tnl, ts, td, tel);
+    ARGraph<int32_t, int32_t> targ(&tload);
+
+    // (a) K=1 leaf (directed triangle: cover=2, indep=1)
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0}, {0, 1, 2}, {1, 2, 0}, {1, 1, 1});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_nc(patt, targ);
+        REQUIRE(r.cover_size == 2 && r.indep_size == 1);
+    }
+
+    // (b) K=2 leaves (directed 4-cycle: cover=2, indep=2 -> exercises sorted 2-pointer fast path)
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0, 0}, {0, 1, 2, 3}, {1, 2, 3, 0}, {1, 1, 1, 1});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_nc(patt, targ);
+        REQUIRE(r.cover_size == 2 && r.indep_size == 2);
+    }
+
+    // (c) K=3 leaves (Hemibrain Subgraph 5: 5 nodes, 6 edges -> cover=2, indep=3)
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0, 0, 0}, {0, 1, 0, 1, 2, 2}, {1, 2, 2, 3, 3, 4}, {1, 1, 1, 1, 1, 1});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_nc(patt, targ);
+        REQUIRE(r.cover_size == 2 && r.indep_size == 3);
+    }
+
+    // (d) K=4 leaves with mixed edge labels & overlapping candidate classes (4-star: cover=1, indep=4)
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0, 0, 0}, {0, 0, 0, 0}, {1, 2, 3, 4}, {1, 1, 2, 1});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_nc(patt, targ);
+        REQUIRE(r.cover_size == 1 && r.indep_size == 4);
+    }
+
+    // (e) Zero-edge independent set (3 isolated vertices: cover=0, indep=3)
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 1}, {}, {}, {});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_nc(patt, targ);
+        REQUIRE(r.cover_size == 0 && r.indep_size == 3);
+    }
+
+    // (f) Huge 6-star in 31-node hub: 30*29*28*27*26*25 = 427,518,000 counted analytically in <1ms!
+    {
+        std::vector<int32_t> hnl(31, 0);
+        std::vector<nodeID_t> hs, hd;
+        std::vector<int32_t> hel;
+        for (uint32_t i = 1; i <= 30; ++i) { hs.push_back(0); hd.push_back(i); hel.push_back(1); }
+        MemoryARGLoader<int32_t, int32_t> htl(hnl, hs, hd, hel);
+        ARGraph<int32_t, int32_t> hub(&htl);
+
+        MemoryARGLoader<int32_t, int32_t> spl(
+            std::vector<int32_t>(7, 0), {0, 0, 0, 0, 0, 0}, {1, 2, 3, 4, 5, 6}, {1, 1, 1, 1, 1, 1});
+        ARGraph<int32_t, int32_t> star6(&spl);
+
+        auto r = MatchNodeCoverMonomorphism(&star6, &hub, true);
+        REQUIRE(r.cover_size == 1 && r.indep_size == 6);
+        REQUIRE(r.cover_matches == 1);
+        REQUIRE(r.total_count == 427518000ULL);
+        REQUIRE(r.compact_solutions.size() == 1);
+        REQUIRE(r.compact_solutions[0].count == 427518000ULL);
+    }
+
+    // (g) max_compact_solutions truncation
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0}, {0, 1}, {1, 2}, {1, 1});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = MatchNodeCoverMonomorphism(&patt, &targ, true, 2);
+        REQUIRE(r.compact_solutions.size() <= 2);
+        if (r.cover_matches >= 2) REQUIRE(r.truncated || r.compact_solutions.size() == r.cover_matches);
+    }
+
+    std::cout << "[PASS] test_node_cover_matching" << std::endl;
+}
+
+// 15. Exact MCSP & SNSP candidate validation (TNSE Algorithm 8) verified against brute-force full enumeration
+void test_mcsp_and_snsp_validation() {
+    auto verify_validation = [](ARGraph<int32_t, int32_t>& patt, ARGraph<int32_t, int32_t>& targ,
+                                bool edge_induced) {
+        const uint32_t n1 = patt.NodeCount();
+        const uint32_t n2 = targ.NodeCount();
+
+        // Ground truth via exhaustive VF3L enumeration
+        std::vector<std::set<nodeID_t>> gt_mcsp(n1);
+        std::set<nodeID_t> gt_snsp;
+        FastCheck<int32_t, int32_t, int32_t, int32_t> fc(&patt, &targ);
+        if (fc.CheckSubgraphIsomorphism()) {
+            NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+            auto cp = pc.GetClasses(), ct = tc.GetClasses();
+            VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&targ);
+            auto ord = sorter.SortNodes(&patt);
+            using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
+            SL sl(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+            MatchingEngine<SL> mel(true);
+            mel.FindAllMatchings(sl);
+            std::vector<MatchingSolution> sols;
+            mel.GetSolutions(sols);
+            for (const auto& sol : sols) {
+                for (const auto& kv : sol) {
+                    gt_mcsp[kv.first].insert(kv.second);
+                    gt_snsp.insert(kv.second);
+                }
+            }
+        }
+
+        // Exact MCSP
+        auto mcsp = ValidateCandidates(&patt, &targ, edge_induced, /*signal_only=*/false);
+        REQUIRE(!mcsp.timed_out);
+        REQUIRE(mcsp.candidates.size() == n1);
+        for (uint32_t u = 0; u < n1; ++u) {
+            std::vector<nodeID_t> exp(gt_mcsp[u].begin(), gt_mcsp[u].end());
+            REQUIRE(mcsp.candidates[u] == exp);
+        }
+        std::vector<nodeID_t> exp_sig(gt_snsp.begin(), gt_snsp.end());
+        REQUIRE(mcsp.signal_nodes == exp_sig);
+
+        // Exact SNSP
+        auto snsp = ValidateCandidates(&patt, &targ, edge_induced, /*signal_only=*/true);
+        REQUIRE(!snsp.timed_out);
+        REQUIRE(snsp.signal_nodes == exp_sig);
+        REQUIRE(snsp.solver_calls <= n1 * n2);
+        return mcsp;
+    };
+
+    // Attributed graph with decoy nodes (wrong edge labels & chord-broken induced candidates)
+    // Nodes 0..2 form valid edge-labeled triangle (e=1,2,3); nodes 3..5 form triangle with e=1,2,9 (decoy);
+    // nodes 6..8 form triangle with e=1,2,3 PLUS chord 8->7 (breaks induced for path/triangle, valid for mono).
+    MemoryARGLoader<int32_t, int32_t> tl(
+        {0, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+        {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9},
+        {1, 2, 0, 4, 5, 3, 7, 8, 6, 7, 0},
+        {1, 2, 3, 1, 2, 9, 1, 2, 3, 1, 1});
+    ARGraph<int32_t, int32_t> targ(&tl);
+
+    // (a) Edge-labeled 3-cycle: induced matches only {0,1,2}, mono matches {0,1,2} and {6,7,8}
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0}, {0, 1, 2}, {1, 2, 0}, {1, 2, 3});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r_ind = verify_validation(patt, targ, false);
+        REQUIRE(r_ind.signal_nodes == std::vector<nodeID_t>({0, 1, 2}));
+        auto r_mono = verify_validation(patt, targ, true);
+        REQUIRE(r_mono.signal_nodes == std::vector<nodeID_t>({0, 1, 2, 6, 7, 8}));
+    }
+
+    // (b) Unsatisfiable query (missing edge label 42)
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0}, {0}, {1}, {42});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_validation(patt, targ, false);
+        REQUIRE(r.signal_nodes.empty());
+        REQUIRE(r.solver_calls == 0); // pruned completely by per-edge-label stats pre-filter!
+    }
+
+    // (c) Single-vertex pattern
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({1}, {}, {}, {});
+        ARGraph<int32_t, int32_t> patt(&pl);
+        auto r = verify_validation(patt, targ, false);
+        REQUIRE(r.signal_nodes == std::vector<nodeID_t>({9}));
+    }
+
+    // (d) Larger symmetric target where batch validation marks multiple pairs per solver call
+    {
+        std::vector<int32_t> nl(12, 0);
+        std::vector<nodeID_t> s, d;
+        std::vector<int32_t> e;
+        // 3 disjoint undirected 4-cycles
+        for (uint32_t c = 0; c < 3; ++c) {
+            uint32_t b = c * 4;
+            for (uint32_t k = 0; k < 4; ++k) {
+                s.push_back(b + k); d.push_back(b + (k + 1) % 4); e.push_back(1);
+            }
+        }
+        MemoryARGLoader<int32_t, int32_t> cl(nl, s, d, e, true);
+        ARGraph<int32_t, int32_t> cycles(&cl);
+        MemoryARGLoader<int32_t, int32_t> c4l({0, 0, 0, 0}, {0, 1, 2, 3}, {1, 2, 3, 0}, {1, 1, 1, 1}, true);
+        ARGraph<int32_t, int32_t> c4(&c4l);
+        auto r = verify_validation(c4, cycles, false);
+        REQUIRE(r.signal_nodes.size() == 12);
+        REQUIRE(r.solver_calls < 48); // batch validation marks 4 pairs per call!
+    }
+
+    std::cout << "[PASS] test_mcsp_and_snsp_validation" << std::endl;
+}
+
 int main() {
     test_stream_loaders();
     test_argraph_lazy_attr_counts();
@@ -633,6 +863,8 @@ int main() {
     test_edge_labels_and_hub_non_edge();
     test_self_loops_and_edge_label_ordering();
     test_symmetry_breaking();
-    std::cout << "ALL 13 TEST SUITES PASSED!" << std::endl;
+    test_node_cover_matching();
+    test_mcsp_and_snsp_validation();
+    std::cout << "ALL 15 TEST SUITES PASSED!" << std::endl;
     return 0;
 }
