@@ -35,6 +35,7 @@ protected:
 	std::atomic<bool> once;
 	int16_t cpu;
 	int16_t numThreads;
+	uint32_t targetNodeCount = 0;
 	std::vector<std::thread> pool;
 	std::atomic<int32_t> statesToBeExplored;
 
@@ -66,15 +67,22 @@ protected:
 
 	void Run(ThreadId thread_id)
 	{
+		std::vector<uint64_t> tl_used_2((targetNodeCount + 63u) >> 6, 0);
 		VFState* s = nullptr;
 		while (statesToBeExplored.load(std::memory_order_acquire) > 0)
 		{
 			GetState(&s, thread_id);
 			if (s)
 			{
+				s->BindUsed2(tl_used_2.data());
 				ProcessState(s, thread_id);
+				s->UnbindUsed2();
 				statesToBeExplored.fetch_sub(1, std::memory_order_release);
 				delete s;
+			}
+			else
+			{
+				std::this_thread::yield();
 			}
 		}
 	}
@@ -154,10 +162,11 @@ public:
 
 	bool FindAllMatchings(VFState& s) override
 	{
+		targetNodeCount = s.GetGraph2()->NodeCount();
 		statesToBeExplored.fetch_add(1, std::memory_order_relaxed);
 		PreMatching(&s);
-		StartPool();
 		PutState(new VFState(s), NULL_THREAD);
+		StartPool();
 		JoinPool();
 		return true;
 	}

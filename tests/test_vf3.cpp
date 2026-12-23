@@ -888,6 +888,159 @@ void test_mcsp_and_snsp_validation() {
     std::cout << "[PASS] test_mcsp_and_snsp_validation" << std::endl;
 }
 
+// 16. VF3P thread-local used_2 bitset, standalone fallback, WLS in-place local DFS, and asymmetric HasEdge
+void test_vf3p_inplace_dfs_and_storage() {
+    // (a) Asymmetric hub graph to exercise bidirectional ARGraph::HasEdge & GetInNodeIndex (<=16 and >16)
+    {
+        const uint32_t N = 40;
+        std::vector<int32_t> nl(N, 0);
+        std::vector<nodeID_t> s, d;
+        std::vector<int32_t> e;
+        // Node 0 has out-degree 39 (edges 0->1..39), each node i>0 has in-degree 1 (only from 0)
+        // Node 1 has in-degree 38 (edges 2..39->1) + out-degree 1 (1->2)
+        for (uint32_t i = 1; i < N; ++i) {
+            s.push_back(0); d.push_back(i); e.push_back(static_cast<int32_t>(i * 10));
+        }
+        for (uint32_t i = 2; i < N; ++i) {
+            s.push_back(i); d.push_back(1); e.push_back(static_cast<int32_t>(1000 + i));
+        }
+        s.push_back(1); d.push_back(2); e.push_back(777);
+        MemoryARGLoader<int32_t, int32_t> loader(nl, s, d, e);
+        ARGraph<int32_t, int32_t> g(&loader);
+
+        for (uint32_t i = 1; i < N; ++i) {
+            int32_t attr = -1;
+            REQUIRE(g.HasEdge(0, i));
+            REQUIRE(g.HasEdge(0, i, attr) && attr == static_cast<int32_t>(i * 10));
+            REQUIRE(!g.HasEdge(i, 0));
+        }
+        for (uint32_t i = 2; i < N; ++i) {
+            int32_t attr = -1;
+            REQUIRE(g.HasEdge(i, 1));
+            REQUIRE(g.HasEdge(i, 1, attr) && attr == static_cast<int32_t>(1000 + i));
+            REQUIRE(!g.HasEdge(1, i) || i == 2);
+        }
+        int32_t a12 = -1;
+        REQUIRE(g.HasEdge(1, 2, a12) && a12 == 777);
+    }
+
+    // (b) Standalone VF3ParallelSubState fallback (bound_used_2 == nullptr) and BindUsed2/UnbindUsed2 cleanliness
+    {
+        MemoryARGLoader<int32_t, int32_t> pl({0, 0, 0}, {0, 1}, {1, 2}, {1, 1});
+        MemoryARGLoader<int32_t, int32_t> tl({0, 0, 0, 0}, {0, 1, 2}, {1, 2, 3}, {1, 1, 1});
+        ARGraph<int32_t, int32_t> patt(&pl), targ(&tl);
+        NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+        auto cp = pc.GetClasses(), ct = tc.GetClasses();
+        std::vector<nodeID_t> ord = {0, 1, 2};
+
+        using SP = VF3ParallelSubState<int32_t, int32_t, int32_t, int32_t>;
+        SP root(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), false);
+        REQUIRE(!root.IsTargetUsed(0));
+        root.AddPair(0, 1);
+        REQUIRE(root.IsTargetUsed(1));
+        REQUIRE(!root.IsTargetUsed(0));
+
+        // Copy must not retain any bound_used_2 pointer; Bind/Unbind must leave bitset completely zeroed
+        std::vector<uint64_t> bitset((targ.NodeCount() + 63u) >> 6, 0);
+        root.BindUsed2(bitset.data());
+        REQUIRE(root.IsTargetUsed(1));
+        SP copy(root);
+        root.UnbindUsed2();
+        for (uint64_t w : bitset) REQUIRE(w == 0);
+        // Copy works standalone via core_1 fallback
+        REQUIRE(copy.IsTargetUsed(1));
+        REQUIRE(!copy.IsTargetUsed(2));
+        copy.AddPair(1, 2);
+        REQUIRE(copy.IsTargetUsed(2));
+        // PushPairInPlace / PopPairInPlace round-trip with bound bitset
+        copy.BindUsed2(bitset.data());
+        auto cur = copy.SaveCursor();
+        copy.PushPairInPlace(2, 3);
+        REQUIRE(copy.CoreLen() == 3 && copy.IsGoal() && copy.IsTargetUsed(3));
+        copy.PopPairInPlace(2, 3);
+        copy.RestoreCursor(cur);
+        REQUIRE(copy.CoreLen() == 2 && !copy.IsTargetUsed(3) && copy.IsTargetUsed(2));
+        copy.UnbindUsed2();
+        for (uint64_t w : bitset) REQUIRE(w == 0);
+    }
+
+    // (c) ParallelMatchingEngineWLS in-place local DFS parity vs serial VF3L across split levels & modes
+    {
+        const uint32_t N = 22;
+        std::vector<int32_t> tnl(N);
+        std::vector<nodeID_t> ts, td;
+        std::vector<int32_t> tel;
+        uint32_t rng = 424242u;
+        auto next_r = [&]() { rng = rng * 1664525u + 1013904223u; return rng; };
+        for (uint32_t i = 0; i < N; ++i) tnl[i] = static_cast<int32_t>(next_r() % 2);
+        for (uint32_t i = 0; i < N; ++i) {
+            for (uint32_t j = 0; j < N; ++j) {
+                if (i != j && (next_r() % 4 == 0)) {
+                    ts.push_back(i); td.push_back(j);
+                    tel.push_back(static_cast<int32_t>(1 + (next_r() % 2)));
+                }
+            }
+        }
+        MemoryARGLoader<int32_t, int32_t> tload(tnl, ts, td, tel);
+        ARGraph<int32_t, int32_t> targ(&tload);
+
+        // 5-node pattern with edges, non-edges, and mixed edge labels (deep enough to trigger in-place DFS)
+        MemoryARGLoader<int32_t, int32_t> pload(
+            {0, 0, 1, 0, 0},
+            {0, 1, 0, 2, 3},
+            {1, 2, 2, 3, 4},
+            {1, 1, 2, 1, 1});
+        ARGraph<int32_t, int32_t> patt(&pload);
+
+        NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+        auto cp = pc.GetClasses(), ct = tc.GetClasses();
+        VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&targ);
+        auto ord = sorter.SortNodes(&patt);
+
+        using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
+        using SP = VF3ParallelSubState<int32_t, int32_t, int32_t, int32_t>;
+
+        for (bool edge_induced : {false, true}) {
+            SL sl(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+            MatchingEngine<SL> mel(true);
+            mel.FindAllMatchings(sl);
+            std::vector<MatchingSolution> expected_sols;
+            mel.GetSolutions(expected_sols);
+            std::sort(expected_sols.begin(), expected_sols.end());
+
+            for (uint16_t split_lvl : {uint16_t(0), uint16_t(1), uint16_t(2), uint16_t(3), uint16_t(6)}) {
+                ParallelMatchingEngineWLS<SP> wls(4, true, -1, split_lvl, 0);
+                for (int rep = 0; rep < 2; ++rep) {
+                    wls.ResetSolutionCounter();
+                    SP sp(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+                    wls.FindAllMatchings(sp);
+                    REQUIRE(wls.GetSolutionsCount() == expected_sols.size());
+                    std::vector<MatchingSolution> got_sols;
+                    wls.GetSolutions(got_sols);
+                    std::sort(got_sols.begin(), got_sols.end());
+                    REQUIRE(got_sols == expected_sols);
+                }
+            }
+        }
+
+        // Single-node pattern edge case (n1 == 1 -> max_split == 0)
+        MemoryARGLoader<int32_t, int32_t> p1load({1}, {}, {}, {});
+        ARGraph<int32_t, int32_t> patt1(&p1load);
+        NodeClassifier<int32_t, int32_t> pc1(&patt1, tc);
+        auto cp1 = pc1.GetClasses();
+        std::vector<nodeID_t> ord1 = {0};
+        SL sl1(&patt1, &targ, cp1.data(), ct.data(), pc1.CountClasses(), ord1.data(), false);
+        MatchingEngine<SL> mel1(false);
+        mel1.FindAllMatchings(sl1);
+        SP sp1(&patt1, &targ, cp1.data(), ct.data(), pc1.CountClasses(), ord1.data(), false);
+        ParallelMatchingEngineWLS<SP> wls1(4, true, -1, 3, 10);
+        wls1.FindAllMatchings(sp1);
+        REQUIRE(wls1.GetSolutionsCount() == mel1.GetSolutionsCount());
+    }
+
+    std::cout << "[PASS] test_vf3p_inplace_dfs_and_storage" << std::endl;
+}
+
 int main() {
     test_stream_loaders();
     test_argraph_lazy_attr_counts();
@@ -904,6 +1057,7 @@ int main() {
     test_symmetry_breaking();
     test_node_cover_matching();
     test_mcsp_and_snsp_validation();
-    std::cout << "ALL 15 TEST SUITES PASSED!" << std::endl;
+    test_vf3p_inplace_dfs_and_storage();
+    std::cout << "ALL 16 TEST SUITES PASSED!" << std::endl;
     return 0;
 }
