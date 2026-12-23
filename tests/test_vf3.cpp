@@ -423,6 +423,80 @@ void test_edge_labels_and_hub_non_edge() {
     std::cout << "[PASS] test_edge_labels_and_hub_non_edge" << std::endl;
 }
 
+// 12. Self-loop feasibility (induced & monomorphism, with edge labels) + edge-label-aware ordering + sorter overloads
+void test_self_loops_and_edge_label_ordering() {
+    // Target: 0->1 (e=1), 1->2 (e=1), 0->0 (self-loop e=7), 1->1 (self-loop e=9)
+    MemoryARGLoader<int32_t, int32_t> tl({0, 0, 0}, {0, 1, 0, 1}, {1, 2, 0, 1}, {1, 1, 7, 9}, false, false);
+    ARGraph<int32_t, int32_t> targ(&tl);
+    REQUIRE(targ.HasSelfLoops());
+
+    // Pattern A: 0->1 (e=1) with self-loop 0->0 (e=7) -> only maps (0->0, 1->1)
+    MemoryARGLoader<int32_t, int32_t> pa_l({0, 0}, {0, 0}, {1, 0}, {1, 7}, false, false);
+    ARGraph<int32_t, int32_t> pa(&pa_l);
+    REQUIRE(pa.HasSelfLoops());
+
+    // Pattern B: 0->1 (e=1) with NO self-loop -> 0 induced matches (0 and 1 have self-loops), 2 mono matches
+    MemoryARGLoader<int32_t, int32_t> pb_l({0, 0}, {0}, {1}, {1}, false, false);
+    ARGraph<int32_t, int32_t> pb(&pb_l);
+    REQUIRE(!pb.HasSelfLoops());
+
+    auto count_vf3l_and_p = [&](ARGraph<int32_t, int32_t>& patt, bool edge_induced) -> size_t {
+        NodeClassifier<int32_t, int32_t> tc(&targ), pc(&patt, tc);
+        auto cp = pc.GetClasses(), ct = tc.GetClasses();
+        VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> sorter(&targ);
+        auto ord = sorter.SortNodes(&patt);
+        using SL = VF3LightSubState<int32_t, int32_t, int32_t, int32_t>;
+        SL sl(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+        MatchingEngine<SL> mel(false);
+        mel.FindAllMatchings(sl);
+
+        using SP = VF3ParallelSubState<int32_t, int32_t, int32_t, int32_t>;
+        SP sp(&patt, &targ, cp.data(), ct.data(), pc.CountClasses(), ord.data(), edge_induced);
+        ParallelMatchingEngine<SP> mep(2, false, -1);
+        mep.FindAllMatchings(sp);
+        REQUIRE(mel.GetSolutionsCount() == mep.GetSolutionsCount());
+        return mel.GetSolutionsCount();
+    };
+
+    // Pattern A has self-loop 0->0(7), 0->1(1): in induced mode, node 1 has self-loop 1->1(9) so (0->0,1->1) fails induced!
+    REQUIRE(count_vf3l_and_p(pa, false) == 0);
+    // In monomorphism mode, (0->0, 1->1) is valid (extra self-loop on 1 is allowed)!
+    REQUIRE(count_vf3l_and_p(pa, true) == 1);
+    // Pattern B (0->1, no self-loops): 0 induced (both 0 and 1 have self-loops), 2 monomorphism (0->1 and 1->2)
+    REQUIRE(count_vf3l_and_p(pb, false) == 0);
+    REQUIRE(count_vf3l_and_p(pb, true) == 2);
+
+    // Edge-label-aware SubIsoNodeProbability: rare edge label 99 should be prioritized first
+    std::vector<int32_t> el_nl(100, 0);
+    std::vector<nodeID_t> el_s, el_d;
+    std::vector<int32_t> el_a;
+    for (uint32_t i = 0; i < 99; ++i) {
+        el_s.push_back(i); el_d.push_back(i + 1); el_a.push_back(1);
+    }
+    el_s.push_back(0); el_d.push_back(2); el_a.push_back(99); // rare edge (1%)
+    MemoryARGLoader<int32_t, int32_t> el_tl(el_nl, el_s, el_d, el_a);
+    ARGraph<int32_t, int32_t> el_targ(&el_tl);
+
+    // Pattern: path 0->1(1)->2(1)->3(99): node 2 and 3 touch rare edge 99, so root must be 2 or 3
+    MemoryARGLoader<int32_t, int32_t> el_pl({0, 0, 0, 0}, {0, 1, 2}, {1, 2, 3}, {1, 1, 99});
+    ARGraph<int32_t, int32_t> el_patt(&el_pl);
+    VF3NodeSorter<int32_t, int32_t, SubIsoNodeProbability<int32_t, int32_t>> el_sorter(&el_targ);
+    auto el_ord = el_sorter.SortNodes(&el_patt);
+    REQUIRE(el_ord.size() == 4);
+    REQUIRE(el_ord[0] == 2 || el_ord[0] == 3);
+
+    // SortNodesStartingAt and SortNodesWithPrefix
+    auto ord_root1 = el_sorter.SortNodesStartingAt(&el_patt, 1);
+    REQUIRE(ord_root1.size() == 4 && ord_root1[0] == 1);
+    std::vector<uint8_t> pref = {1, 0, 1, 0};
+    auto ord_pref = el_sorter.SortNodesWithPrefix(&el_patt, pref);
+    REQUIRE(ord_pref.size() == 4);
+    REQUIRE(pref[ord_pref[0]] == 1 && pref[ord_pref[1]] == 1);
+    REQUIRE(pref[ord_pref[2]] == 0 && pref[ord_pref[3]] == 0);
+
+    std::cout << "[PASS] test_self_loops_and_edge_label_ordering" << std::endl;
+}
+
 int main() {
     test_stream_loaders();
     test_argraph_lazy_attr_counts();
@@ -435,6 +509,7 @@ int main() {
     test_vf3p_edge_induced_and_assignment();
     test_vf3p_thread_safety_and_reset();
     test_edge_labels_and_hub_non_edge();
-    std::cout << "ALL 11 TEST SUITES PASSED!" << std::endl;
+    test_self_loops_and_edge_label_ordering();
+    std::cout << "ALL 12 TEST SUITES PASSED!" << std::endl;
     return 0;
 }

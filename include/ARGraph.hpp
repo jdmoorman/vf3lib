@@ -37,13 +37,17 @@ namespace vflib
 				return is;
 			}
 
-			bool operator== (Empty &e2) {
+			bool operator==(const Empty&) const {
 				return true;
+			}
+
+			bool operator!=(const Empty&) const {
+				return false;
 			}
 
 			friend inline bool operator< (const Empty & s1, const Empty & s2)
 			{
-				return  false;
+				return false;
 			}
 
 	};
@@ -152,6 +156,7 @@ namespace vflib
 		mutable uint32_t e_attr_count;			  /**<number of different edge attributes (lazily cached) */
 		mutable bool n_attr_counted;
 		mutable bool e_attr_counted;
+		bool has_self_loops;
 		uint32_t e_count;						  /**<number of edges */
 		uint32_t e_out_count;					  /**<total number of out edges */
 		uint32_t e_in_count;					  /**<total number of in edges */
@@ -194,6 +199,10 @@ namespace vflib
 		nodeID_t GetOutEdge(nodeID_t node, uint32_t i, Edge& pattr) const;
 		nodeID_t* GetOutEdgeSet(nodeID_t node);
 		nodeID_t* GetInEdgeSet(nodeID_t node);
+		const Edge* GetOutEdgeAttrSet(nodeID_t node) const { return out_attr.empty() ? nullptr : (out_attr.data() + out_off[node]); }
+		const Edge* GetInEdgeAttrSet(nodeID_t node) const { return in_attr.empty() ? nullptr : (in_attr.data() + in_off[node]); }
+		const std::vector<Edge>& GetOutEdgeAttrs() const { return out_attr; }
+		bool HasSelfLoops() const { return has_self_loops; }
 
 		/**
 		* @brief Maximum incoming degree in the graph
@@ -641,6 +650,7 @@ namespace vflib
 		e_attr_count = 0;
 		n_attr_counted = false;
 		e_attr_counted = false;
+		has_self_loops = false;
 		max_deg_in = max_deg_out = max_degree = 0;
 
 		// Pass 1: node attributes
@@ -674,6 +684,7 @@ namespace vflib
 				out_nbr[start + j] = n2;
 				out_attr[start + j] = eattr;
 				in_deg[n2]++;
+				if (n2 == i) has_self_loops = true;
 			}
 		}
 

@@ -52,7 +52,8 @@ public:
             {
                 if (ignore_self_loops)
                     continue;
-                error("MemoryARGLoader: self-loop on node %u is not supported by VF3", static_cast<unsigned>(u));
+                adj_[u].emplace_back(u, edge_labels[i]);
+                continue;
             }
             adj_[u].emplace_back(v, edge_labels[i]);
             if (undirected)

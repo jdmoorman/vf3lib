@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <map>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include <ARGraph.hpp>
 
@@ -16,6 +18,7 @@ namespace vflib
 		std::vector<double> out_deg;
 		std::vector<double> in_deg;
 		std::map<Node, double> labels;
+		std::map<Edge, double> edge_labels;
 
 		void EvaluateProbabilities(ARGraph<Node, Edge>* source)
 		{
@@ -54,6 +57,106 @@ namespace vflib
 
 			for (const auto& kv : labelsmap)
 				labels[kv.first] = kv.second * inv_n;
+
+			if constexpr (!std::is_same_v<Edge, Empty>)
+			{
+				const auto& eattrs = source->GetOutEdgeAttrs();
+				if (!eattrs.empty())
+				{
+					// Keep preprocessing strictly O(|V|): exact when |E| <= |V|, uniform strided sample otherwise.
+					const size_t total_e = eattrs.size();
+					const size_t step = (total_e > node_count) ? (total_e / node_count) : 1;
+					size_t sampled = 0;
+
+					std::vector<std::pair<Edge, uint32_t>> small_cnt;
+					small_cnt.reserve(16);
+					std::map<Edge, uint32_t> large_cnt;
+					bool spilled = false;
+
+					for (size_t idx = 0; idx < total_e; idx += step)
+					{
+						const Edge& e = eattrs[idx];
+						sampled++;
+						if (!spilled)
+						{
+							bool found = false;
+							for (auto& kv : small_cnt)
+							{
+								if (kv.first == e)
+								{
+									kv.second++;
+									found = true;
+									break;
+								}
+							}
+							if (!found)
+							{
+								if (small_cnt.size() < 16)
+								{
+									small_cnt.emplace_back(e, 1u);
+								}
+								else
+								{
+									for (const auto& kv : small_cnt)
+										large_cnt[kv.first] = kv.second;
+									small_cnt.clear();
+									large_cnt[e]++;
+									spilled = true;
+								}
+							}
+						}
+						else
+						{
+							large_cnt[e]++;
+						}
+					}
+
+					const double inv_e = 1.0 / static_cast<double>(sampled);
+					if (!spilled)
+					{
+						for (const auto& kv : small_cnt)
+							edge_labels[kv.first] = kv.second * inv_e;
+					}
+					else
+					{
+						for (const auto& kv : large_cnt)
+							edge_labels[kv.first] = kv.second * inv_e;
+					}
+				}
+			}
+		}
+
+		double EdgeLabelFactor(ARGraph<Node, Edge>* g, nodeID_t id) const
+		{
+			if constexpr (std::is_same_v<Edge, Empty>)
+			{
+				(void)g;
+				(void)id;
+				return 1.0;
+			}
+			else
+			{
+				if (edge_labels.empty())
+					return (g->EdgeCount(id) == 0) ? 1.0 : 0.0;
+				double factor = 1.0;
+				const uint32_t od = g->OutEdgeCount(id);
+				const Edge* oattrs = g->GetOutEdgeAttrSet(id);
+				for (uint32_t i = 0; i < od; ++i)
+				{
+					auto it = edge_labels.find(oattrs[i]);
+					if (it == edge_labels.end()) return 0.0;
+					factor *= it->second;
+				}
+				const uint32_t ind = g->InEdgeCount(id);
+				const Edge* iattrs = g->GetInEdgeAttrSet(id);
+				for (uint32_t i = 0; i < ind; ++i)
+				{
+					auto it = edge_labels.find(iattrs[i]);
+					if (it == edge_labels.end()) return 0.0;
+					factor *= it->second;
+				}
+				return factor;
+			}
 		}
 
 	public:
@@ -89,7 +192,8 @@ namespace vflib
 				return 0.0;
 			auto it = this->labels.find(g->GetNodeAttr(id));
 			double label_p = (it != this->labels.end()) ? it->second : 0.0;
-			return this->out_deg[od] * this->in_deg[ind] * this->degree[deg] * label_p;
+			return this->out_deg[od] * this->in_deg[ind] * this->degree[deg] * label_p
+				* this->EdgeLabelFactor(g, id);
 		}
 	};
 
@@ -113,7 +217,7 @@ namespace vflib
 
 			auto it = this->labels.find(g->GetNodeAttr(id));
 			double label_p = (it != this->labels.end()) ? it->second : 0.0;
-			return out_p * in_p * tot_p * label_p;
+			return out_p * in_p * tot_p * label_p * this->EdgeLabelFactor(g, id);
 		}
 	};
 }

@@ -1,6 +1,7 @@
 #ifndef VF3LIGHT_SUB_STATE_HPP
 #define VF3LIGHT_SUB_STATE_HPP
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <memory>
@@ -16,17 +17,29 @@ namespace vflib
 	namespace detail
 	{
 		template <typename Edge1>
+		struct PredEntry
+		{
+			nodeID_t node;
+			nodeDir_t dir;
+			Edge1 eattr;
+		};
+
+		template <typename Edge1>
 		struct VF3LightMeta
 		{
-			std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>> all_preds;
+			std::vector<std::vector<PredEntry<Edge1>>> all_preds;
 			std::vector<std::vector<std::pair<nodeID_t, Edge1>>> mapped_out;
 			std::vector<std::vector<std::pair<nodeID_t, Edge1>>> mapped_in;
+			std::vector<uint8_t> has_self_loop;
+			std::vector<Edge1> self_loop_attr;
 
 			template <typename Node1>
 			VF3LightMeta(ARGraph<Node1, Edge1>* g1, const nodeID_t* order)
 				: all_preds(g1->NodeCount()),
 				  mapped_out(g1->NodeCount()),
-				  mapped_in(g1->NodeCount())
+				  mapped_in(g1->NodeCount()),
+				  has_self_loop(g1->NodeCount(), 0),
+				  self_loop_attr(g1->NodeCount())
 			{
 				const uint32_t n1 = g1->NodeCount();
 				std::vector<uint8_t> inserted(n1, 0);
@@ -42,7 +55,7 @@ namespace vflib
 						nodeID_t other = g1->GetInEdge(node, e, eattr);
 						if (!inserted[other])
 						{
-							all_preds[other].emplace_back(node, NODE_DIR_IN);
+							all_preds[other].push_back(PredEntry<Edge1>{node, NODE_DIR_IN, eattr});
 							mapped_out[other].emplace_back(node, eattr);
 						}
 					}
@@ -52,9 +65,14 @@ namespace vflib
 					{
 						Edge1 eattr;
 						nodeID_t other = g1->GetOutEdge(node, e, eattr);
-						if (!inserted[other])
+						if (other == node)
 						{
-							all_preds[other].emplace_back(node, NODE_DIR_OUT);
+							has_self_loop[node] = 1;
+							self_loop_attr[node] = eattr;
+						}
+						else if (!inserted[other])
+						{
+							all_preds[other].push_back(PredEntry<Edge1>{node, NODE_DIR_OUT, eattr});
 							mapped_in[other].emplace_back(node, eattr);
 						}
 					}
@@ -183,6 +201,7 @@ namespace vflib
 		uint32_t last_candidate_index = 0;
 		nodeID_t active_pred_pair = NULL_NODE;
 		nodeDir_t active_pred_dir = NODE_DIR_NONE;
+		Edge1 active_pred_eattr{};
 
 		uint32_t* class_1 = nullptr;
 		uint32_t* class_2 = nullptr;
@@ -232,6 +251,7 @@ namespace vflib
 			  last_candidate_index(state.last_candidate_index),
 			  active_pred_pair(NULL_NODE),
 			  active_pred_dir(NODE_DIR_NONE),
+			  active_pred_eattr(),
 			  class_1(state.class_1),
 			  class_2(state.class_2),
 			  classes_count(state.classes_count)
@@ -256,6 +276,7 @@ namespace vflib
 				last_candidate_index = state.last_candidate_index;
 				active_pred_pair = NULL_NODE;
 				active_pred_dir = NODE_DIR_NONE;
+				active_pred_eattr = Edge1{};
 				class_1 = state.class_1;
 				class_2 = state.class_2;
 				classes_count = state.classes_count;
@@ -299,23 +320,25 @@ namespace vflib
 					last_candidate_index = 0;
 					if (preds.size() == 1)
 					{
-						active_pred_pair = storage.core_1[preds[0].first];
-						active_pred_dir = preds[0].second;
+						active_pred_pair = storage.core_1[preds[0].node];
+						active_pred_dir = preds[0].dir;
+						active_pred_eattr = preds[0].eattr;
 					}
 					else
 					{
 						uint32_t best_deg = UINT32_MAX;
 						for (const auto& pr : preds)
 						{
-							nodeID_t target_p = storage.core_1[pr.first];
-							uint32_t deg = (pr.second == NODE_DIR_IN)
+							nodeID_t target_p = storage.core_1[pr.node];
+							uint32_t deg = (pr.dir == NODE_DIR_IN)
 								? g2->InEdgeCount(target_p)
 								: g2->OutEdgeCount(target_p);
 							if (deg < best_deg)
 							{
 								best_deg = deg;
 								active_pred_pair = target_p;
-								active_pred_dir = pr.second;
+								active_pred_dir = pr.dir;
+								active_pred_eattr = pr.eattr;
 								if (deg == 0) break;
 							}
 						}
@@ -334,16 +357,41 @@ namespace vflib
 					? g2->GetInEdgeSet(active_pred_pair)
 					: g2->GetOutEdgeSet(active_pred_pair);
 
-				while (last_candidate_index < pred_set_size)
+				if constexpr (!std::is_same_v<Edge1, Empty> || !std::is_same_v<Edge2, Empty>)
 				{
-					nodeID_t cand = nbrs[last_candidate_index];
-					if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
+					const Edge2* eattrs = is_in
+						? g2->GetInEdgeAttrSet(active_pred_pair)
+						: g2->GetOutEdgeAttrSet(active_pred_pair);
+					while (last_candidate_index < pred_set_size)
 					{
-						*pn1 = curr_n1;
-						*pn2 = cand;
-						return true;
+						Edge1 pe1 = active_pred_eattr;
+						Edge2 pe2 = eattrs[last_candidate_index];
+						if (ef(pe1, pe2))
+						{
+							nodeID_t cand = nbrs[last_candidate_index];
+							if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
+							{
+								*pn1 = curr_n1;
+								*pn2 = cand;
+								return true;
+							}
+						}
+						last_candidate_index++;
 					}
-					last_candidate_index++;
+				}
+				else
+				{
+					while (last_candidate_index < pred_set_size)
+					{
+						nodeID_t cand = nbrs[last_candidate_index];
+						if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
+						{
+							*pn1 = curr_n1;
+							*pn2 = cand;
+							return true;
+						}
+						last_candidate_index++;
+					}
 				}
 				return false;
 			}
@@ -385,6 +433,18 @@ namespace vflib
 				return false;
 
 			Edge2 eattr2;
+
+			// Verify self-loop feasibility
+			if (storage.meta->has_self_loop[node1])
+			{
+				Edge1 sl1 = storage.meta->self_loop_attr[node1];
+				if (!g2->HasEdge(node2, node2, eattr2) || !ef(sl1, eattr2))
+					return false;
+			}
+			else if (!edgeInduced && g2->HasSelfLoops() && g2->HasEdge(node2, node2))
+			{
+				return false;
+			}
 
 			// Verify required out-edges to already-mapped pattern predecessors
 			const auto& m_out = storage.meta->mapped_out[node1];

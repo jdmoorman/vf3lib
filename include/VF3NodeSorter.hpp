@@ -76,6 +76,24 @@ namespace vflib
 
 		std::vector<nodeID_t> SortNodes(ARGraph<Node, Edge>* pattern)
 		{
+			return SortNodesImpl(pattern, NULL_NODE, nullptr);
+		}
+
+		std::vector<nodeID_t> SortNodesStartingAt(ARGraph<Node, Edge>* pattern, nodeID_t root)
+		{
+			return SortNodesImpl(pattern, root, nullptr);
+		}
+
+		std::vector<nodeID_t> SortNodesWithPrefix(ARGraph<Node, Edge>* pattern,
+			const std::vector<uint8_t>& in_prefix)
+		{
+			return SortNodesImpl(pattern, NULL_NODE, &in_prefix);
+		}
+
+	private:
+		std::vector<nodeID_t> SortNodesImpl(ARGraph<Node, Edge>* pattern,
+			nodeID_t forced_root, const std::vector<uint8_t>* in_prefix)
+		{
 			const uint32_t nodeCount = pattern->NodeCount();
 			std::vector<nodeID_t> nodes_order;
 			if (nodeCount == 0) return nodes_order;
@@ -89,29 +107,48 @@ namespace vflib
 			std::vector<nodeID_t> candidates;
 			candidates.reserve(nodeCount);
 
-			auto best_root = std::min_element(nodes.begin(), nodes.end(),
-				[](const VF3SortingNode& a, const VF3SortingNode& b) {
-					if (a.probability != b.probability) return a.probability < b.probability;
-					return a.deg > b.deg;
-				});
-			AddNodeToSortedSet(pattern, best_root->id, nodes, candidates, nodes_order);
+			auto pick_best = [&](bool prefix_only) -> nodeID_t {
+				nodeID_t best = NULL_NODE;
+				for (nodeID_t id : candidates)
+				{
+					if (nodes[id].used) continue;
+					if (prefix_only && !(*in_prefix)[id]) continue;
+					if (best == NULL_NODE || nodes[id] < nodes[best])
+						best = id;
+				}
+				if (best != NULL_NODE) return best;
+				for (uint32_t i = 0; i < nodeCount; ++i)
+				{
+					if (nodes[i].used) continue;
+					if (prefix_only && !(*in_prefix)[i]) continue;
+					if (best == NULL_NODE ||
+						nodes[i].probability < nodes[best].probability ||
+						(nodes[i].probability == nodes[best].probability && nodes[i].deg > nodes[best].deg))
+					{
+						best = i;
+					}
+				}
+				return best;
+			};
 
-			for (uint32_t n = 0; n < nodeCount - 1; ++n)
+			uint32_t prefix_count = 0;
+			if (in_prefix)
 			{
-				auto cand_it = std::min_element(candidates.begin(), candidates.end(),
-					[&](nodeID_t a, nodeID_t b) { return nodes[a] < nodes[b]; });
+				for (uint32_t i = 0; i < nodeCount; ++i)
+					if ((*in_prefix)[i]) prefix_count++;
+			}
 
-				if (cand_it == candidates.end() || nodes[*cand_it].used)
-				{
-					auto unused_it = std::find_if(nodes.begin(), nodes.end(),
-						[](const VF3SortingNode& s) { return !s.used; });
-					if (unused_it != nodes.end())
-						AddNodeToSortedSet(pattern, unused_it->id, nodes, candidates, nodes_order);
-				}
-				else
-				{
-					AddNodeToSortedSet(pattern, *cand_it, nodes, candidates, nodes_order);
-				}
+			nodeID_t root = forced_root;
+			if (root == NULL_NODE)
+				root = pick_best(in_prefix && prefix_count > 0);
+			AddNodeToSortedSet(pattern, root, nodes, candidates, nodes_order);
+
+			for (uint32_t n = 1; n < nodeCount; ++n)
+			{
+				bool prefix_only = (in_prefix != nullptr && n < prefix_count);
+				nodeID_t next = pick_best(prefix_only);
+				if (next != NULL_NODE)
+					AddNodeToSortedSet(pattern, next, nodes, candidates, nodes_order);
 			}
 
 			return nodes_order;
