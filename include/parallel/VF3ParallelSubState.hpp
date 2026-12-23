@@ -11,6 +11,8 @@
 
 #include <cstring>
 #include <iostream>
+#include <memory>
+#include <utility>
 #include <vector>
 #include "ARGraph.hpp"
 
@@ -59,19 +61,25 @@ private:
 
   //nodeID_t* predecessors;  //Previous node in the ordered sequence connected to a node
 
+  struct SharedMeta {
+    std::vector<std::vector<std::pair<nodeID_t, node_dir_t>>> all_preds;
+    std::vector<std::vector<nodeID_t>> class_nodes;
+    bool has_class_buckets = false;
+  };
+
   std::vector<nodeID_t> core_1;
   std::vector<nodeID_t> core_2;
   std::vector<int32_t> core_len_c;
-  std::vector<nodeID_t> predecessors;
-  std::vector<node_dir_t> dir;
+  std::shared_ptr<const SharedMeta> meta;
 
-  //Vector of sets used for searching the successors
-  //Each class has its set
-  int last_candidate_index;
+  //Per-state candidate iteration cursor
+  uint32_t last_candidate_index;
+  nodeID_t active_pred_pair;
+  node_dir_t active_pred_dir;
 
   /* Structures for classes */
   uint32_t *class_1;       //Classes for nodes of the first graph
-  uint32_t *class_2;       //Classes for nodes of the first graph
+  uint32_t *class_2;       //Classes for nodes of the second graph
   uint32_t classes_count;  //Number of classes
 
   //PRIVATE METHODS
@@ -124,11 +132,9 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
 	::VF3ParallelSubState(ARGraph<Node1, Edge1> *ag1, ARGraph<Node2, Edge2> *ag2,
 			uint32_t* class_1, uint32_t* class_2, uint32_t nclass, nodeID_t* order, bool edgeInduced):
       edgeInduced(edgeInduced),
-      core_1(ag1->NodeCount()),
-      core_2(ag2->NodeCount()),
-      core_len_c(nclass),
-      predecessors(ag1->NodeCount()),
-      dir(ag1->NodeCount())
+      core_1(ag1->NodeCount(), NULL_NODE),
+      core_2(ag2->NodeCount(), NULL_NODE),
+      core_len_c(nclass, 0)
 {
   assert(class_1!=NULL && class_2!=NULL);
 
@@ -137,6 +143,8 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
   n1=g1->NodeCount();
   n2=g2->NodeCount();
   last_candidate_index = 0;
+  active_pred_pair = NULL_NODE;
+  active_pred_dir = NODE_DIR_NONE;
 
   this->order = order;
   this->class_1 = class_1;
@@ -145,17 +153,6 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
   core_len=orig_core_len=0;
 
   added_node1=NULL_NODE;
-
-  int i;
-  for(i=0; i<n1; i++)
-  {
-      core_1[i]=NULL_NODE;
-      dir[i] = NODE_DIR_NONE;
-      predecessors[i] = NULL_NODE;
-  }
-
-  for(i=0; i<n2; i++)
-    core_2[i]=NULL_NODE;
 
   ComputeFirstGraphTraversing();
 }
@@ -170,10 +167,9 @@ typename Edge1, typename Edge2,
 typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparisonFunctor>::
 	VF3ParallelSubState(const VF3ParallelSubState &state):
-  //Qui clono tutti gli insiemi
 	edgeInduced(state.edgeInduced),
 	core_1(state.core_1), core_2(state.core_2), core_len_c(state.core_len_c),
-	predecessors(state.predecessors), dir(state.dir)
+	meta(state.meta)
 {
   g1=state.g1;
   g2=state.g2;
@@ -185,6 +181,8 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
   class_2 = state.class_2;
   classes_count = state.classes_count;
   last_candidate_index = state.last_candidate_index;
+  active_pred_pair = NULL_NODE;
+  active_pred_dir = NODE_DIR_NONE;
   core_len=orig_core_len=state.core_len;
   added_node1=NULL_NODE;
 }
@@ -203,8 +201,7 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
 	  core_1 = state.core_1;
 	  core_2 = state.core_2;
 	  core_len_c = state.core_len_c;
-	  predecessors = state.predecessors;
-	  dir = state.dir;
+	  meta = state.meta;
 	  edgeInduced = state.edgeInduced;
 
 	  g1=state.g1;
@@ -217,99 +214,60 @@ VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparison
 	  class_2 = state.class_2;
 	  classes_count = state.classes_count;
 	  last_candidate_index = state.last_candidate_index;
+	  active_pred_pair = NULL_NODE;
+	  active_pred_dir = NODE_DIR_NONE;
 	  core_len=orig_core_len=state.core_len;
 	  added_node1=NULL_NODE;
 	}
 	return *this;
 }
 
-//Provare ad avere in1 ed ou1 predeterminati, senza doverlo calcolare ad ogni iterazione
-//La loro dimensione ad ogni livello dell'albero di ricerca e' predeterminato
-//In questo modo mi basta conoscere solo l'ordine di scelta e la dimensione di in1 ed out1
 template <typename Node1, typename Node2,
 typename Edge1, typename Edge2,
 typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 void VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparisonFunctor>::ComputeFirstGraphTraversing(){
-  //The algorithm start with the node with the maximum degree
-  nodeID_t depth, i;
-  nodeID_t node;	//Current Node
-  int node_c; //Class of the current node
-  bool* inserted = new bool[n1];
-  bool *in, *out; //Internal Terminal Set used for updating the size of
-  in = new bool[n1];
-  out = new bool[n1];
+  auto m = std::make_shared<SharedMeta>();
+  m->all_preds.resize(n1);
 
-  //Init vectors and variables
-  node = 0;
-  node_c = 0;
-
-  for(i = 0; i < n1; i++)
-    {
-    in[i] = false;
-    out[i] = false;
-    inserted[i] = false;
-    }
-
-  /* Following the imposed node order */
-  for(depth = 0; depth < n1; depth++)
-    {
-    node = order[depth];
-    node_c = class_1[node];
+  std::vector<bool> inserted(n1, false);
+  for(nodeID_t depth = 0; depth < n1; depth++)
+  {
+    nodeID_t node = order[depth];
     inserted[node] = true;
 
-    //Inserting the node
-    //Terminal set sizes depends on the depth
-    // < depth non sono nell'insieme
-    // >= depth sono nell'insieme
-    if (!in[node])
-      in[node]=true;
-
-    if (!out[node])
-      out[node]=true;
-
-    //Updating terminal sets
-    int i, other, other_c;
-    other_c = -1;
-    for(i=0; i<g1->InEdgeCount(node); i++)
+    uint32_t in_cnt = g1->InEdgeCount(node);
+    for(uint32_t e = 0; e < in_cnt; e++)
+    {
+      nodeID_t other = g1->GetInEdge(node, e);
+      if(!inserted[other])
       {
-      other=g1->GetInEdge(node, i);
-      if (!in[other])
-        {
-        other_c = class_1[other];
-        in[other]=true;
-        if(!inserted[other])
-        {
-          if(predecessors[other] == NULL_NODE)
-          {
-            dir[other] = NODE_DIR_IN;
-            predecessors[other] = node;
-          }
-        }
-        }
-      }
-
-    for(i=0; i<g1->OutEdgeCount(node); i++)
-      {
-      other=g1->GetOutEdge(node, i);
-      if (!out[other])
-        {
-        other_c = class_1[other];
-        out[other]=true;
-        if(!inserted[other])
-        {
-          if(predecessors[other] == NULL_NODE)
-          {
-            predecessors[other] = node;
-            dir[other] = NODE_DIR_OUT;
-          }
-        }
-        }
+        m->all_preds[other].emplace_back(node, NODE_DIR_IN);
       }
     }
 
-  delete [] in;
-  delete [] out;
-  delete [] inserted;
+    uint32_t out_cnt = g1->OutEdgeCount(node);
+    for(uint32_t e = 0; e < out_cnt; e++)
+    {
+      nodeID_t other = g1->GetOutEdge(node, e);
+      if(!inserted[other])
+      {
+        m->all_preds[other].emplace_back(node, NODE_DIR_OUT);
+      }
+    }
+  }
+
+  if (classes_count > 1)
+  {
+    m->has_class_buckets = true;
+    m->class_nodes.resize(classes_count);
+    for (nodeID_t v = 0; v < n2; ++v)
+    {
+      if (class_2[v] < classes_count)
+        m->class_nodes[class_2[v]].push_back(v);
+    }
+  }
+
+  meta = std::move(m);
 }
 
 template <typename Node1, typename Node2,
@@ -318,86 +276,127 @@ typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeComparisonFunctor>
 	::NextPair(nodeID_t *pn1, nodeID_t *pn2,nodeID_t prev_n1, nodeID_t prev_n2)
 {
+  const nodeID_t curr_n1 = order[core_len];
+  const uint32_t c = class_1[curr_n1];
+  const uint32_t min_in1 = g1->InEdgeCount(curr_n1);
+  const uint32_t min_out1 = g1->OutEdgeCount(curr_n1);
+  const auto& preds = meta->all_preds[curr_n1];
 
-  nodeID_t curr_n1;
-  nodeID_t pred_pair; //Node mapped with the predecessor
-  nodeID_t pred_set_size = 0;
-  int c = 0;
-  pred_pair = NULL_NODE;
-
-  //core_len indica la profondondita' della ricerca
-  curr_n1 = order[core_len];
-  c = class_1[curr_n1];
-
-  if(predecessors[curr_n1] != NULL_NODE)
+  if(!preds.empty())
+  {
+    if (prev_n2 == NULL_NODE)
     {
+      last_candidate_index = 0;
+      if (preds.size() == 1)
+      {
+        active_pred_pair = core_1[preds[0].first];
+        active_pred_dir = preds[0].second;
+      }
+      else
+      {
+        uint32_t best_deg = UINT32_MAX;
+        for (const auto& pr : preds)
+        {
+          nodeID_t target_p = core_1[pr.first];
+          uint32_t deg = (pr.second == NODE_DIR_IN)
+            ? g2->InEdgeCount(target_p)
+            : g2->OutEdgeCount(target_p);
+          if (deg < best_deg)
+          {
+            best_deg = deg;
+            active_pred_pair = target_p;
+            active_pred_dir = pr.second;
+            if (deg == 0) break;
+          }
+        }
+      }
+    }
+    else
+    {
+      last_candidate_index++;
+    }
+
+    if (active_pred_dir == NODE_DIR_IN)
+    {
+      const uint32_t pred_set_size = g2->InEdgeCount(active_pred_pair);
+      const nodeID_t* nbrs = g2->GetInEdgeSet(active_pred_pair);
+      while(last_candidate_index < pred_set_size)
+      {
+        nodeID_t cand = nbrs[last_candidate_index];
+        if(core_2[cand] == NULL_NODE && class_2[cand] == c &&
+           g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+        {
+          *pn1 = curr_n1;
+          *pn2 = cand;
+          return true;
+        }
+        last_candidate_index++;
+      }
+      return false;
+    }
+    else
+    {
+      const uint32_t pred_set_size = g2->OutEdgeCount(active_pred_pair);
+      const nodeID_t* nbrs = g2->GetOutEdgeSet(active_pred_pair);
+      while(last_candidate_index < pred_set_size)
+      {
+        nodeID_t cand = nbrs[last_candidate_index];
+        if(core_2[cand] == NULL_NODE && class_2[cand] == c &&
+           g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+        {
+          *pn1 = curr_n1;
+          *pn2 = cand;
+          return true;
+        }
+        last_candidate_index++;
+      }
+      return false;
+    }
+  }
+  else if (meta->has_class_buckets)
+  {
     if (prev_n2 == NULL_NODE)
       last_candidate_index = 0;
-    else{
-      last_candidate_index++; //Next Element
-    }
+    else
+      last_candidate_index++;
 
-    pred_pair = core_1[predecessors[curr_n1]];
-    switch (dir[curr_n1])
-      {
-        case NODE_DIR_IN:
-        pred_set_size = g2->InEdgeCount(pred_pair);
-
-        while(last_candidate_index < pred_set_size)
-          {
-            prev_n2 = g2->GetInEdge(pred_pair,last_candidate_index);
-            if(core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c)
-              last_candidate_index++;
-            else
-              break;
-          }
-
-        break;
-
-        case NODE_DIR_OUT:
-        pred_set_size = g2->OutEdgeCount(pred_pair);
-
-        while(last_candidate_index < pred_set_size)
-          {
-            prev_n2 = g2->GetOutEdge(pred_pair,last_candidate_index);
-            if(core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c)
-              last_candidate_index++;
-            else
-              break;
-          }
-
-        break;
-      }
-
-    if(last_candidate_index >= pred_set_size)
-      return false;
-
-    }
-  else
+    const auto& bucket = meta->class_nodes[c];
+    const uint32_t bsz = static_cast<uint32_t>(bucket.size());
+    while (last_candidate_index < bsz)
     {
-    //Recupero il nodo dell'esterno
+      nodeID_t cand = bucket[last_candidate_index];
+      if (core_2[cand] == NULL_NODE &&
+          g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+      {
+        *pn1 = curr_n1;
+        *pn2 = cand;
+        return true;
+      }
+      last_candidate_index++;
+    }
+    return false;
+  }
+  else
+  {
     if(prev_n2 == NULL_NODE)
       prev_n2 = 0;
     else
       prev_n2++;
 
-    while (prev_n2<n2 &&
-           (core_2[prev_n2]!=NULL_NODE
-            || class_2[prev_n2] != c) )
-      {
+    while (prev_n2 < n2 &&
+           (core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c ||
+            g2->InEdgeCount(prev_n2) < min_in1 || g2->OutEdgeCount(prev_n2) < min_out1))
+    {
       prev_n2++;
-      }
     }
-  //std::cout<<curr_n1 << " " << prev_n2 << " \n";
 
-  if (prev_n2 < n2) {
-    *pn1 = curr_n1;
-    *pn2 = prev_n2;
-    //std::cout<<"\nNP END: " <<curr_n1<<" " << prev_n2 << "\n" ;
-    return true;
+    if (prev_n2 < n2) {
+      *pn1 = curr_n1;
+      *pn2 = prev_n2;
+      return true;
+    }
+    return false;
   }
-
-  return false;
 }
 
 
@@ -463,23 +462,54 @@ bool VF3ParallelSubState<Node1,Node2,Edge1,Edge2,NodeComparisonFunctor,EdgeCompa
   // Check the 'out' and 'in' edges of node2 (only enforced for node-induced isomorphism)
   if (!edgeInduced)
   {
-    for(i=0; i<g2->OutEdgeCount(node2); i++)
-    { other2=g2->GetOutEdge(node2, i);
-      if (core_2[other2]!=NULL_NODE)
-        { other1=core_2[other2];
+    const uint32_t out2 = g2->OutEdgeCount(node2);
+    if (out2 > 4u * static_cast<uint32_t>(core_len))
+    {
+      for (int k = 0; k < core_len; ++k)
+      {
+        other1 = order[k];
+        if (!g1->HasEdge(node1, other1) && g2->HasEdge(node2, core_1[other1]))
+          return false;
+      }
+    }
+    else
+    {
+      const nodeID_t* out2_nbrs = g2->GetOutEdgeSet(node2);
+      for (uint32_t j = 0; j < out2; ++j)
+      {
+        other2 = out2_nbrs[j];
+        if (core_2[other2] != NULL_NODE)
+        {
+          other1 = core_2[other2];
           if (!g1->HasEdge(node1, other1))
             return false;
         }
+      }
     }
 
-    // Check the 'in' edges of node2
-    for(i=0; i<g2->InEdgeCount(node2); i++)
-    { other2=g2->GetInEdge(node2, i);
-      if (core_2[other2] != NULL_NODE)
-        { other1=core_2[other2];
+    const uint32_t in2 = g2->InEdgeCount(node2);
+    if (in2 > 4u * static_cast<uint32_t>(core_len))
+    {
+      for (int k = 0; k < core_len; ++k)
+      {
+        other1 = order[k];
+        if (!g1->HasEdge(other1, node1) && g2->HasEdge(core_1[other1], node2))
+          return false;
+      }
+    }
+    else
+    {
+      const nodeID_t* in2_nbrs = g2->GetInEdgeSet(node2);
+      for (uint32_t j = 0; j < in2; ++j)
+      {
+        other2 = in2_nbrs[j];
+        if (core_2[other2] != NULL_NODE)
+        {
+          other1 = core_2[other2];
           if (!g1->HasEdge(other1, node1))
             return false;
         }
+      }
     }
   }
   //std::cout << "\nIs Feasible: " << node1 << " " << node2;

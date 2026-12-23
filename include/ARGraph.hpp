@@ -156,13 +156,16 @@ namespace vflib
 		uint32_t max_deg_in;                      /**<max in degree over all the nodes*/
 		uint32_t max_deg_out;                     /**<max out degree over all the nodes */
 		uint32_t max_degree;                      /**<max degree over all the nodes */
-		NodeAttrVector attr;                 /**<node attributes  */
-		std::vector<EdgeAttrVector> in_attr;      /**<Edge attributes for 'in' edges */
-		std::vector<EdgeAttrVector> out_attr;     /**<Edge attributes for 'out' edges */
-		std::vector<NodeVec> in;                  /**<nodes connected by 'in' edges to each n*/
-		std::vector<NodeVec> out;                 /**<nodes connected by 'out' edges to each node */
+		NodeAttrVector attr;                      /**<node attributes  */
+		std::vector<uint32_t> in_off;             /**<CSR offsets for 'in' edges (size n + 1) */
+		std::vector<uint32_t> out_off;            /**<CSR offsets for 'out' edges (size n + 1) */
+		NodeVec in_nbr;                           /**<CSR target/source nodes for 'in' edges */
+		NodeVec out_nbr;                          /**<CSR target nodes for 'out' edges */
+		EdgeAttrVector in_attr;                   /**<CSR edge attributes for 'in' edges */
+		EdgeAttrVector out_attr;                  /**<CSR edge attributes for 'out' edges */
 
 		bool GetNodeIndex(nodeID_t n1, nodeID_t n2, nodeID_t &index) const;
+		bool GetInNodeIndex(nodeID_t n1, nodeID_t n2, nodeID_t &index) const;
 
 	public:
 		ARGraph(ARGLoader<Node, Edge> *loader);
@@ -300,28 +303,75 @@ namespace vflib
 	template <typename Node, typename Edge>
 	inline bool ARGraph<Node, Edge>::GetNodeIndex(nodeID_t n1, nodeID_t n2, nodeID_t &index) const
 	{
-		unsigned long a, b, c;
-		//NodeVec id = out[n1];
-
 		assert(n1 < n);
 		assert(n2 < n);
 
-		a = 0;
-		b = out[n1].size();
-		while (a < b)
+		const uint32_t start = out_off[n1];
+		const uint32_t len = out_off[n1 + 1] - start;
+		if (len == 0)
+			return false;
+		const nodeID_t* base = out_nbr.data() + start;
+
+		// Fast linear scan for small adjacency lists
+		if (len <= 16)
 		{
-			c = (unsigned)(a + b) >> 1;
-			if (out[n1][c] < n2)
-				a = c + 1;
-			else if (out[n1][c] > n2)
-				b = c;
-			else
+			for (uint32_t i = 0; i < len; ++i)
 			{
-				index = c;
-				return true;
+				if (base[i] >= n2)
+				{
+					if (base[i] == n2)
+					{
+						index = i;
+						return true;
+					}
+					return false;
+				}
 			}
+			return false;
 		}
 
+		// Branchless lower_bound binary search
+		uint32_t lo = 0;
+		uint32_t rem = len;
+		while (rem > 1)
+		{
+			uint32_t half = rem >> 1;
+			lo += (base[lo + half] <= n2) ? half : 0;
+			rem -= half;
+		}
+		if (base[lo] == n2)
+		{
+			index = lo;
+			return true;
+		}
+		return false;
+	}
+
+	template <typename Node, typename Edge>
+	inline bool ARGraph<Node, Edge>::GetInNodeIndex(nodeID_t n1, nodeID_t n2, nodeID_t &index) const
+	{
+		assert(n1 < n);
+		assert(n2 < n);
+
+		const uint32_t start = in_off[n2];
+		const uint32_t len = in_off[n2 + 1] - start;
+		if (len == 0)
+			return false;
+		const nodeID_t* base = in_nbr.data() + start;
+
+		uint32_t lo = 0;
+		uint32_t rem = len;
+		while (rem > 1)
+		{
+			uint32_t half = rem >> 1;
+			lo += (base[lo + half] <= n1) ? half : 0;
+			rem -= half;
+		}
+		if (base[lo] == n1)
+		{
+			index = lo;
+			return true;
+		}
 		return false;
 	}
 
@@ -337,7 +387,7 @@ namespace vflib
 	{
 		nodeID_t index;
 		assert(GetNodeIndex(n1, n2, index) == true);
-		return out_attr[n1][index];
+		return out_attr[out_off[n1] + index];
 	}
 
 	/**
@@ -349,7 +399,7 @@ namespace vflib
 	inline uint32_t ARGraph<Node, Edge>::InEdgeCount(nodeID_t node) const
 	{
 		assert(node < n);
-		return (int)in[node].size();
+		return in_off[node + 1] - in_off[node];
 	}
 
 
@@ -362,7 +412,7 @@ namespace vflib
 	inline uint32_t ARGraph<Node, Edge>::OutEdgeCount(nodeID_t node) const
 	{
 		assert(node < n);
-		return (int)out[node].size();
+		return out_off[node + 1] - out_off[node];
 	}
 
 	/**
@@ -374,7 +424,7 @@ namespace vflib
 	inline uint32_t ARGraph<Node, Edge>::EdgeCount(nodeID_t node) const
 	{
 		assert(node < n);
-		return in[node].size() + out[node].size();
+		return (in_off[node + 1] - in_off[node]) + (out_off[node + 1] - out_off[node]);
 	}
 
 	/**
@@ -387,10 +437,8 @@ namespace vflib
 	inline nodeID_t ARGraph<Node, Edge>::GetInEdge(nodeID_t node, uint32_t i) const
 	{
 		assert(node < n);
-		assert(i < in[node].size());
-		if (node == 2 && i == 0)
-			return in[node][i];
-		return in[node][i];
+		assert(i < InEdgeCount(node));
+		return in_nbr[in_off[node] + i];
 	}
 
 	/**
@@ -405,9 +453,10 @@ namespace vflib
 		Edge& pattr) const
 	{
 		assert(node < n);
-		assert(i < in[node].size());
-		pattr = in_attr[node][i];
-		return in[node][i];
+		assert(i < InEdgeCount(node));
+		const uint32_t pos = in_off[node] + i;
+		pattr = in_attr[pos];
+		return in_nbr[pos];
 	}
 
 	/**
@@ -420,8 +469,8 @@ namespace vflib
 	inline nodeID_t ARGraph<Node, Edge>::GetOutEdge(nodeID_t node, uint32_t i) const
 	{
 		assert(node < n);
-		assert(i < out[node].size());
-		return out[node][i];
+		assert(i < OutEdgeCount(node));
+		return out_nbr[out_off[node] + i];
 	}
 
 	/**
@@ -436,9 +485,10 @@ namespace vflib
 		Edge& pattr) const
 	{
 		assert(node < n);
-		assert(i < out[node].size());
-		pattr = out_attr[node][i];
-		return out[node][i];
+		assert(i < OutEdgeCount(node));
+		const uint32_t pos = out_off[node] + i;
+		pattr = out_attr[pos];
+		return out_nbr[pos];
 	}
 
 	/**
@@ -461,7 +511,7 @@ namespace vflib
 	template <typename Node, typename Edge>
 	inline nodeID_t* ARGraph<Node, Edge>::GetOutEdgeSet(nodeID_t node)
 	{
-		return out[node].data();
+		return out_nbr.empty() ? nullptr : (out_nbr.data() + out_off[node]);
 	}
 
 	/**
@@ -472,45 +522,34 @@ namespace vflib
 	template <typename Node, typename Edge>
 	inline nodeID_t* ARGraph<Node, Edge>::GetInEdgeSet(nodeID_t node)
 	{
-		return in[node].data();
+		return in_nbr.empty() ? nullptr : (in_nbr.data() + in_off[node]);
 	}
 
-	/*-------------------------------------------------------------------
-	 * Checks the existence of an edge, and returns its attribute
-	 * using the parameter pattr.
-	 * Note: uses binary search.
-	 * Implem. note: Uses the out/out_attr vectors; this fact is
-	 *               exploited in the constructor to generate the
-	 *               in_attr vector
-	 ------------------------------------------------------------------*/
-	 /**
-	 * @brief Checks the existence of an edge, and returns its attribute.
-	 * @note The method uses binary search. \n
-	 *	Uses the out/out_attr vectors; this fact is exploited in the
-	 *	constructor to generate the in_attr vector.
-	 * @param [in] n1 Start node id.
-	 * @param [in] n2 End node id.
-	 * @param [out] pattr Attribute of the edge.
-	 * @retval TRUE If the edge exists.
-	 * @retval FALSE If the edge doesn't exist.
-	 */
+	/**
+	* @brief Checks the existence of an edge, and returns its attribute.
+	* @note The method uses binary search.
+	* @param [in] n1 Start node id.
+	* @param [in] n2 End node id.
+	* @param [out] pattr Attribute of the edge.
+	* @retval TRUE If the edge exists.
+	* @retval FALSE If the edge doesn't exist.
+	*/
 	template <typename Node, typename Edge>
-	bool ARGraph<Node, Edge>::HasEdge(nodeID_t n1, nodeID_t n2, Edge &pattr) const
+	inline bool ARGraph<Node, Edge>::HasEdge(nodeID_t n1, nodeID_t n2, Edge &pattr) const
 	{
 		nodeID_t index;
 		if (GetNodeIndex(n1, n2, index)) {
-			pattr = out_attr[n1][index];
+			pattr = out_attr[out_off[n1] + index];
 			return true;
 		}
 		return false;
 	}
 
 	/**
-	* @brief Change the attribute of an edge. It is an error if the edge does not exist.
-	* @note The method uses binary search.
+	* @brief Change the attribute of an edge.
 	* @param [in] n1 Start node id.
 	* @param [in] n2 End node id.
-	* @param [in] pattr Attribute of the edge.
+	* @param [in] new_attr Attribute of the edge.
 	*/
 	template <typename Node, typename Edge>
 	void  ARGraph<Node, Edge>::SetEdgeAttr(nodeID_t n1, nodeID_t n2, Edge& new_attr)
@@ -520,10 +559,10 @@ namespace vflib
 		assert(n2 < n);
 
 		if (GetNodeIndex(n1, n2, c))
-			out_attr[n1][c] = new_attr;
+			out_attr[out_off[n1] + c] = new_attr;
 
-		if (GetNodeIndex(n2, n1, c))
-			in_attr[n2][c] = new_attr;
+		if (GetInNodeIndex(n1, n2, c))
+			in_attr[in_off[n2] + c] = new_attr;
 	}
 
 	/**
@@ -537,9 +576,10 @@ namespace vflib
 		param_type param)
 	{
 		assert(node < n);
-		size_t i;
-		for (i = 0; i < in[node].size(); i++)
-			vis(this, in[node][i], node, in_attr[node][i], param);
+		const uint32_t start = in_off[node];
+		const uint32_t end = in_off[node + 1];
+		for (uint32_t pos = start; pos < end; ++pos)
+			vis(this, in_nbr[pos], node, in_attr[pos], param);
 	}
 
 	/**
@@ -553,9 +593,10 @@ namespace vflib
 		param_type param)
 	{
 		assert(node < n);
-		size_t i;
-		for (i = 0; i < out[node].size(); i++)
-			vis(this, node, out[node][i], out_attr[node][i], param);
+		const uint32_t start = out_off[node];
+		const uint32_t end = out_off[node + 1];
+		for (uint32_t pos = start; pos < end; ++pos)
+			vis(this, node, out_nbr[pos], out_attr[pos], param);
 	}
 
 	/**
@@ -572,96 +613,106 @@ namespace vflib
 	}
 
 	/**
-	* @brief Constructs the graph form a loader.
+	* @brief Constructs the graph from a loader using flat CSR and O(N+E) counting-sort transpose.
 	* @param loader ARGLoader
 	*/
 	template <typename Node, typename Edge>
 	ARGraph<Node, Edge>::ARGraph(ARGLoader<Node, Edge> *loader)
 	{
 		n = loader->NodeCount();
-                attr.resize(n);
-                in.resize(n);
-                in_attr.resize(n);
-                out.resize(n);
-                out_attr.resize(n);
+		attr.resize(n);
+		out_off.assign(n + 1, 0);
+		in_off.assign(n + 1, 0);
 
 		e_count = 0;
 		e_out_count = 0;
 		e_in_count = 0;
 		n_attr_count = 0;
 		e_attr_count = 0;
+		max_deg_in = max_deg_out = max_degree = 0;
+
 		std::map<Node, bool> attributemap;
 		std::map<Edge, bool> e_attributemap;
 
-		max_deg_in = max_deg_out = max_degree = 0;
-
-                std::vector< std::map< nodeID_t, Edge> > revmap;
-                typename std::map< nodeID_t, Edge>::iterator rvit;
-                revmap.resize(n);
-
-		uint32_t i, j;
-		for (i = 0; i < n; i++)
+		// Pass 1: node attributes
+		for (uint32_t i = 0; i < n; ++i)
 		{
 			Node attribute = loader->GetNodeAttr(i);
-			attr[i]=(attribute);
-
-			if(!attributemap.count(attribute))
-			{ 
-				attributemap[attribute]=true;
+			attr[i] = attribute;
+			if (!attributemap.count(attribute))
+			{
+				attributemap[attribute] = true;
 				n_attr_count++;
 			}
 		}
 
-		for (i = 0; i < n; i++)
+		// Pass 2: out-degrees & CSR offsets
+		for (uint32_t i = 0; i < n; ++i)
 		{
 			uint32_t k = loader->OutEdgeCount(i);
-			e_out_count += k;
-
+			out_off[i + 1] = out_off[i] + k;
 			if (k > max_deg_out)
 				max_deg_out = k;
-                        out[i].resize(k);
-                        out_attr[i].resize(k);
+		}
+		e_out_count = out_off[n];
+		out_nbr.resize(e_out_count);
+		out_attr.resize(e_out_count);
 
-			for (j = 0; j < k; j++)
+		// Pass 3: populate out CSR and count in-degrees
+		std::vector<uint32_t> in_deg(n, 0);
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			const uint32_t start = out_off[i];
+			const uint32_t k = out_off[i + 1] - start;
+			for (uint32_t j = 0; j < k; ++j)
 			{
-				nodeID_t n2 = loader->GetOutEdge(i, j,
-                                                     &out_attr[i][j]);
-				out[i][j]=n2;
-                                revmap[n2][i]=out_attr[i][j];
+				Edge eattr;
+				nodeID_t n2 = loader->GetOutEdge(i, j, &eattr);
+				out_nbr[start + j] = n2;
+				out_attr[start + j] = eattr;
+				in_deg[n2]++;
+				if (!e_attributemap.count(eattr))
+				{
+					e_attributemap[eattr] = true;
+					e_attr_count++;
+				}
 			}
 		}
 
-		for (i = 0; i < n; i++)
+		// Pass 4: build in CSR offsets and transpose in O(N + E)
+		// Because i increases strictly from 0..n-1, each in_nbr slice is automatically sorted!
+		for (uint32_t i = 0; i < n; ++i)
 		{
-			uint32_t k = revmap[i].size();
-			e_in_count += k;
-
+			uint32_t k = in_deg[i];
+			in_off[i + 1] = in_off[i] + k;
 			if (k > max_deg_in)
 				max_deg_in = k;
-                        
-                        in[i].resize(k);
-                        in_attr[i].resize(k);
+		}
+		e_in_count = in_off[n];
+		in_nbr.resize(e_in_count);
+		in_attr.resize(e_in_count);
 
-			for (j = 0, rvit=revmap[i].begin(); j < k; j++, rvit++)
-			{ in[i][j] = rvit->first;
-                          Edge edge_attr=rvit->second;
-                          in_attr[i][j]=edge_attr;
-			  if(!e_attributemap.count(edge_attr)) { 
-				e_attributemap[edge_attr]=true;
-				e_attr_count++;
-			  }
+		std::vector<uint32_t> cursor = in_off;
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			const uint32_t start = out_off[i];
+			const uint32_t end = out_off[i + 1];
+			for (uint32_t pos = start; pos < end; ++pos)
+			{
+				nodeID_t n2 = out_nbr[pos];
+				uint32_t dst_pos = cursor[n2]++;
+				in_nbr[dst_pos] = i;
+				in_attr[dst_pos] = out_attr[pos];
 			}
-
 		}
 
-		for (i = 0; i < n; i++) {
-			uint32_t count = in[i].size() + out[i].size();
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			uint32_t count = (in_off[i + 1] - in_off[i]) + (out_off[i + 1] - out_off[i]);
 			e_count += count;
-			if (count > max_degree) {
+			if (count > max_degree)
 				max_degree = count;
-			}
 		}
-
 	}
 
 }

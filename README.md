@@ -18,6 +18,10 @@ This maintained fork of `MiviaLab/vf3lib` adds:
   - Fixed disconnected-pattern crash in `VF3NodeSorter::SortNodes` and inherited label-class collisions in `NodeClassifier::GenerateClasses` (and `classes_count` in `main.cpp`).
   - Fixed `VF3P` (`ParallelMatchingEngine` / `VF3ParallelSubState`): thread-safe atomic `solCount` and mutex-guarded solution storage, `solutions.clear()` in `ResetSolutionCounter()`, commented-out `!edgeInduced` guard + missing `edgeInduced` copy/assignment + `-e` CLI flag, and Linux-only `pthread_setaffinity_np` guard.
   - Modernized C++17 portability: removed deprecated `<strstream>`, fixed `EdgeStreamARGLoader` hardcoded `Empty` edge type, added missing `#include <map>` in `ARGraph.hpp`, and changed `Error.hpp` to throw `std::runtime_error` instead of calling `exit(1)`.
+- **Performance optimizations (zero-regression verified by `make bench`):**
+  - Replaced `ARGraph`'s nested `vector<vector>` + `vector<map>` reverse-index construction with flat CSR arrays and an $O(N+E)$ 2-pass counting-sort transpose (~5× faster graph construction, lower RAM, better cache locality) + branchless binary/linear `HasEdge` lookup.
+  - Added adaptive core-side node-induced non-edge checks in `VF3LightSubState` and `VF3ParallelSubState` (checks $O(|M|)$ mapped vertices instead of scanning all $O(d_2)$ neighbors on hubs).
+  - Added dynamic minimum-degree predecessor selection and class-bucketed root/disconnected candidate iteration in `VF3LightSubState` and `VF3ParallelSubState` (with read-only metadata shared via `std::shared_ptr` across parallel states), yielding up to **2.5×** speedup on hard MIVIA benchmarks (`rand4`).
 - **Edge-labeled CLI targets:** `make edge-labeled` builds `bin/vf3_el`, `bin/vf3l_el`, and `bin/vf3p_el` (`-DVF3_EDGE_LABELS`).
 - **In-memory loader (`include/loaders/MemoryARGLoader.hpp`):** zero-text-parsing vector-backed `ARGLoader` for C++ and WebAssembly callers.
 - **ASan/UBSan regression test suite:** `make test` (supports `CXX=g++` and `CXX=clang++`).

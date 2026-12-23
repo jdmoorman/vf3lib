@@ -44,14 +44,17 @@ namespace vflib
 
 		nodeDir_t* dir;        //Node coming set. Direction into the terminal set.
 		nodeID_t* predecessors;  //Previous node in the ordered sequence connected to a node
+		std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>> *all_preds; // All mapped predecessors per pattern node
+		std::vector<std::vector<nodeID_t>> *class_nodes; // Target nodes grouped by class (when classes_count > 1)
 
-		//Vector of sets used for searching the successors
-		//Each class has its set
+		//Per-state candidate iteration cursor
 		uint32_t last_candidate_index;
+		nodeID_t active_pred_pair;
+		nodeDir_t active_pred_dir;
 
 		/* Structures for classes */
 		uint32_t *class_1;       //Classes for nodes of the first graph
-		uint32_t *class_2;       //Classes for nodes of the first graph
+		uint32_t *class_2;       //Classes for nodes of the second graph
 		uint32_t classes_count;  //Number of classes
 
 		//PRIVATE METHODS
@@ -95,6 +98,8 @@ namespace vflib
 		n1 = g1->NodeCount();
 		n2 = g2->NodeCount();
 		last_candidate_index = 0;
+		active_pred_pair = NULL_NODE;
+		active_pred_dir = NODE_DIR_NONE;
 
 		this->class_1 = class_1;
 		this->class_2 = class_2;
@@ -106,6 +111,21 @@ namespace vflib
 
 		dir = new nodeDir_t[n1];
 		predecessors = new nodeID_t[n1];
+		all_preds = new std::vector<std::vector<std::pair<nodeID_t, nodeDir_t>>>(n1);
+
+		if (classes_count > 1)
+		{
+			class_nodes = new std::vector<std::vector<nodeID_t>>(classes_count);
+			for (nodeID_t v = 0; v < n2; ++v)
+			{
+				if (class_2[v] < classes_count)
+					(*class_nodes)[class_2[v]].push_back(v);
+			}
+		}
+		else
+		{
+			class_nodes = nullptr;
+		}
 
 		ComputeFirstGraphTraversing();
 	}
@@ -133,6 +153,8 @@ namespace vflib
 		used = false;
 
 		last_candidate_index = state.last_candidate_index;
+		active_pred_pair = NULL_NODE;
+		active_pred_dir = NODE_DIR_NONE;
 
 		core_len = orig_core_len = state.core_len;
 		core_len_c = state.core_len_c;
@@ -140,6 +162,8 @@ namespace vflib
 
 		dir = state.dir;
 		predecessors = state.predecessors;
+		all_preds = state.all_preds;
+		class_nodes = state.class_nodes;
 		// share_count is already copied and incremented by State(state)
 	}
 
@@ -162,36 +186,24 @@ namespace vflib
 			delete[] dir;
 			delete[] predecessors;
 			delete[] core_len_c;
+			delete all_preds;
+			delete class_nodes;
 		}
 	}
 
-	//Provare ad avere in1 ed ou1 predeterminati, senza doverlo calcolare ad ogni iterazione
-	//La loro dimensione ad ogni livello dell'albero di ricerca e' predeterminato
-	//In questo modo mi basta conoscere solo l'ordine di scelta e la dimensione di in1 ed out1
 	template <typename Node1, typename Node2,
 		typename Edge1, typename Edge2,
 		typename NodeComparisonFunctor, typename EdgeComparisonFunctor>
 		void VF3LightSubState<Node1, Node2, Edge1, Edge2, 
 			NodeComparisonFunctor, EdgeComparisonFunctor>::ComputeFirstGraphTraversing() {
-		//The algorithm start with the node with the maximum degree
 		nodeID_t depth, i;
-		nodeID_t node;	//Current Node
-		int32_t node_c; //Class of the current node
-		bool* inserted = new bool[n1];
-		bool *in, *out; //Internal Terminal Set used for updating the size of
-		in = new bool[n1];
-		out = new bool[n1];
+		nodeID_t node;
 
-		//Init vectors and variables
-		node = 0;
-		node_c = 0;
+		std::vector<bool> inserted(n1, false);
 
 		for (i = 0; i < n1; i++)
 		{
-			in[i] = false;
-			out[i] = false;
 			dir[i] = NODE_DIR_NONE;
-			inserted[i] = false;
 			predecessors[i] = NULL_NODE;
 		}
 
@@ -199,62 +211,38 @@ namespace vflib
 		for (depth = 0; depth < n1; depth++)
 		{
 			node = order[depth];
-			node_c = class_1[node];
 			inserted[node] = true;
 
-			//Inserting the node
-			//Terminal set sizes depends on the depth
-			// < depth non sono nell'insieme
-			// >= depth sono nell'insieme
-			if (!in[node])
-				in[node] = true;
-
-			if (!out[node])
-				out[node] = true;
-
-			//Updating terminal sets
-			int32_t i, other, other_c;
-			other_c = -1;
-			for (i = 0; i < g1->InEdgeCount(node); i++)
+			uint32_t in_cnt = g1->InEdgeCount(node);
+			for (uint32_t e = 0; e < in_cnt; e++)
 			{
-				other = g1->GetInEdge(node, i);
-				if (!in[other])
+				nodeID_t other = g1->GetInEdge(node, e);
+				if (!inserted[other])
 				{
-					other_c = class_1[other];
-					in[other] = true;
-					if (!inserted[other])
+					(*all_preds)[other].emplace_back(node, NODE_DIR_IN);
+					if (predecessors[other] == NULL_NODE)
 					{
-						if (predecessors[other] == NULL_NODE)
-						{
-							dir[other] = NODE_DIR_IN;
-							predecessors[other] = node;
-						}
+						dir[other] = NODE_DIR_IN;
+						predecessors[other] = node;
 					}
 				}
 			}
 
-			for (i = 0; i < g1->OutEdgeCount(node); i++)
+			uint32_t out_cnt = g1->OutEdgeCount(node);
+			for (uint32_t e = 0; e < out_cnt; e++)
 			{
-				other = g1->GetOutEdge(node, i);
-				if (!out[other])
+				nodeID_t other = g1->GetOutEdge(node, e);
+				if (!inserted[other])
 				{
-					other_c = class_1[other];
-					out[other] = true;
-					if (!inserted[other])
+					(*all_preds)[other].emplace_back(node, NODE_DIR_OUT);
+					if (predecessors[other] == NULL_NODE)
 					{
-						if (predecessors[other] == NULL_NODE)
-						{
-							predecessors[other] = node;
-							dir[other] = NODE_DIR_OUT;
-						}
+						predecessors[other] = node;
+						dir[other] = NODE_DIR_OUT;
 					}
 				}
 			}
 		}
-
-		delete[] in;
-		delete[] out;
-		delete[] inserted;
 	}
 
 	template <typename Node1, typename Node2,
@@ -263,99 +251,135 @@ namespace vflib
 		bool VF3LightSubState<Node1, Node2, Edge1, Edge2, 
 			NodeComparisonFunctor, EdgeComparisonFunctor>::NextPair(nodeID_t *pn1, nodeID_t *pn2, nodeID_t prev_n1, nodeID_t prev_n2)
 	{
+		const nodeID_t curr_n1 = order[core_len];
+		const uint32_t c = class_1[curr_n1];
+		const uint32_t min_in1 = g1->InEdgeCount(curr_n1);
+		const uint32_t min_out1 = g1->OutEdgeCount(curr_n1);
+		const auto& preds = (*all_preds)[curr_n1];
 
-		nodeID_t curr_n1;
-		nodeID_t pred_pair; //Node mapped with the predecessor
-		nodeID_t pred_set_size = 0;
-		int32_t c = 0;
-		pred_pair = NULL_NODE;
+		if (!preds.empty())
+		{
+			if (prev_n2 == NULL_NODE)
+			{
+				last_candidate_index = 0;
+				if (preds.size() == 1)
+				{
+					active_pred_pair = core_1[preds[0].first];
+					active_pred_dir = preds[0].second;
+				}
+				else
+				{
+					// Dynamically choose the mapped predecessor with the smallest target neighborhood
+					uint32_t best_deg = UINT32_MAX;
+					for (const auto& pr : preds)
+					{
+						nodeID_t target_p = core_1[pr.first];
+						uint32_t deg = (pr.second == NODE_DIR_IN)
+							? g2->InEdgeCount(target_p)
+							: g2->OutEdgeCount(target_p);
+						if (deg < best_deg)
+						{
+							best_deg = deg;
+							active_pred_pair = target_p;
+							active_pred_dir = pr.second;
+							if (deg == 0) break;
+						}
+					}
+				}
+			}
+			else
+			{
+				last_candidate_index++;
+			}
 
-		//core_len indica la profondondita' della ricerca
-		curr_n1 = order[core_len];
-		c = class_1[curr_n1];
-
-		if (predecessors[curr_n1] != NULL_NODE)
+			if (active_pred_dir == NODE_DIR_IN)
+			{
+				const uint32_t pred_set_size = g2->InEdgeCount(active_pred_pair);
+				const nodeID_t* nbrs = g2->GetInEdgeSet(active_pred_pair);
+				while (last_candidate_index < pred_set_size)
+				{
+					nodeID_t cand = nbrs[last_candidate_index];
+					if (core_2[cand] == NULL_NODE && class_2[cand] == c &&
+						g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+					{
+						*pn1 = curr_n1;
+						*pn2 = cand;
+						return true;
+					}
+					last_candidate_index++;
+				}
+				return false;
+			}
+			else
+			{
+				const uint32_t pred_set_size = g2->OutEdgeCount(active_pred_pair);
+				const nodeID_t* nbrs = g2->GetOutEdgeSet(active_pred_pair);
+				while (last_candidate_index < pred_set_size)
+				{
+					nodeID_t cand = nbrs[last_candidate_index];
+					if (core_2[cand] == NULL_NODE && class_2[cand] == c &&
+						g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
+					{
+						*pn1 = curr_n1;
+						*pn2 = cand;
+						return true;
+					}
+					last_candidate_index++;
+				}
+				return false;
+			}
+		}
+		else if (class_nodes != nullptr)
 		{
 			if (prev_n2 == NULL_NODE)
 				last_candidate_index = 0;
-			else {
-				last_candidate_index++; //Next Element
-			}
+			else
+				last_candidate_index++;
 
-			pred_pair = core_1[predecessors[curr_n1]];
-			switch (dir[curr_n1])
+			const auto& bucket = (*class_nodes)[c];
+			const uint32_t bsz = static_cast<uint32_t>(bucket.size());
+			while (last_candidate_index < bsz)
 			{
-			case NODE_DIR_IN:
-				pred_set_size = g2->InEdgeCount(pred_pair);
-
-				while (last_candidate_index < pred_set_size)
+				nodeID_t cand = bucket[last_candidate_index];
+				if (core_2[cand] == NULL_NODE &&
+					g2->InEdgeCount(cand) >= min_in1 && g2->OutEdgeCount(cand) >= min_out1)
 				{
-					prev_n2 = g2->GetInEdge(pred_pair, last_candidate_index);
-					if (core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c)
-						last_candidate_index++;
-					else
-						break;
+					*pn1 = curr_n1;
+					*pn2 = cand;
+					return true;
 				}
-
-				break;
-
-			case NODE_DIR_OUT:
-				pred_set_size = g2->OutEdgeCount(pred_pair);
-
-				while (last_candidate_index < pred_set_size)
-				{
-					prev_n2 = g2->GetOutEdge(pred_pair, last_candidate_index);
-					if (core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c)
-						last_candidate_index++;
-					else
-						break;
-				}
-
-				break;
+				last_candidate_index++;
 			}
-
-			if (last_candidate_index >= pred_set_size)
-				return false;
-
+			return false;
 		}
 		else
 		{
-			//Recupero il nodo dell'esterno
 			if (prev_n2 == NULL_NODE)
 				prev_n2 = 0;
 			else
 				prev_n2++;
 
 			while (prev_n2 < n2 &&
-				(core_2[prev_n2] != NULL_NODE
-					|| class_2[prev_n2] != c))
+				(core_2[prev_n2] != NULL_NODE || class_2[prev_n2] != c ||
+				 g2->InEdgeCount(prev_n2) < min_in1 || g2->OutEdgeCount(prev_n2) < min_out1))
 			{
 				prev_n2++;
 			}
-		}
-		//std::cout<<curr_n1 << " " << prev_n2 << " \n";
 
-		if (prev_n2 < n2) {
-			*pn1 = curr_n1;
-			*pn2 = prev_n2;
-			//std::cout<<"\nNP END: " <<curr_n1<<" " << prev_n2 << "\n" ;
-			return true;
+			if (prev_n2 < n2)
+			{
+				*pn1 = curr_n1;
+				*pn2 = prev_n2;
+				return true;
+			}
+			return false;
 		}
-
-		return false;
 	}
 
 
 	/*---------------------------------------------------------------
 	 * bool VF3LightSubState::IsFeasiblePair(node1, node2)
 	 * Returns true if (node1, node2) can be added to the state
-	 * NOTE:
-	 *   The attribute compatibility check (methods CompatibleNode
-	 *   and CompatibleEdge of ARGraph) is always performed
-	 *   applying the method to g1, and passing the attribute of
-	 *   g1 as first argument, and the attribute of g2 as second
-	 *   argument. This may be important if the compatibility
-	 *   criterion is not symmetric.
 	 --------------------------------------------------------------*/
 	template <typename Node1, typename Node2,
 		typename Edge1, typename Edge2,
@@ -363,8 +387,6 @@ namespace vflib
 		bool VF3LightSubState<Node1, Node2, Edge1, Edge2, NodeComparisonFunctor, 
 			EdgeComparisonFunctor>::IsFeasiblePair(nodeID_t node1, nodeID_t node2)
 	{
-		//std::cout<<"\nIF: " <<node1<<" " << node2;
-		//print_core(core_1, core_2, core_len);
 		assert(node1 < n1);
 		assert(node2 < n2);
 		assert(core_1[node1] == NULL_NODE);
@@ -377,15 +399,15 @@ namespace vflib
 			|| g1->OutEdgeCount(node1) > g2->OutEdgeCount(node2))
 			return false;
 
-		uint32_t i, other1, other2, c_other;
+		uint32_t i, other1, other2;
 		Edge1 eattr1;
 		Edge2 eattr2;
 
 		// Check the 'out' edges of node1
-		for (i = 0; i < g1->OutEdgeCount(node1); i++)
+		const uint32_t out1 = g1->OutEdgeCount(node1);
+		for (i = 0; i < out1; i++)
 		{
 			other1 = g1->GetOutEdge(node1, i, eattr1);
-			c_other = class_1[other1];
 			if (core_1[other1] != NULL_NODE)
 			{
 				other2 = core_1[other1];
@@ -396,10 +418,10 @@ namespace vflib
 		}
 
 		// Check the 'in' edges of node1
-		for (i = 0; i < g1->InEdgeCount(node1); i++)
+		const uint32_t in1 = g1->InEdgeCount(node1);
+		for (i = 0; i < in1; i++)
 		{
 			other1 = g1->GetInEdge(node1, i, eattr1);
-			c_other = class_1[other1];
 			if (core_1[other1] != NULL_NODE)
 			{
 				other2 = core_1[other1];
@@ -409,39 +431,62 @@ namespace vflib
 			}
 		}
 
-		// Check the 'out' edges of node2
-		if(!edgeInduced)
+		// Check node-induced non-edge constraints against already-mapped vertices
+		if (!edgeInduced)
 		{
-			// std::cout << "Node-induced constraint" << std::endl;
-			for (i = 0; i < g2->OutEdgeCount(node2); i++)
+			const uint32_t out2 = g2->OutEdgeCount(node2);
+			if (out2 > 4 * core_len)
 			{
-				other2 = g2->GetOutEdge(node2, i);
-				c_other = class_2[other2];
-				if (core_2[other2] != NULL_NODE)
+				// Core-side check: O(core_len * log(out2)) instead of O(out2) on hubs
+				for (i = 0; i < core_len; i++)
 				{
-					other1 = core_2[other2];
-					if (!g1->HasEdge(node1, other1))
+					other1 = order[i];
+					if (!g1->HasEdge(node1, other1) && g2->HasEdge(node2, core_1[other1]))
 						return false;
 				}
 			}
-
-			// Check the 'in' edges of node2
-			for (i = 0; i < g2->InEdgeCount(node2); i++)
+			else
 			{
-				other2 = g2->GetInEdge(node2, i);
-				c_other = class_2[other2];
-				if (core_2[other2] != NULL_NODE)
+				const nodeID_t* out2_nbrs = g2->GetOutEdgeSet(node2);
+				for (i = 0; i < out2; i++)
 				{
-					other1 = core_2[other2];
-					if (!g1->HasEdge(other1, node1))
+					other2 = out2_nbrs[i];
+					if (core_2[other2] != NULL_NODE)
+					{
+						other1 = core_2[other2];
+						if (!g1->HasEdge(node1, other1))
+							return false;
+					}
+				}
+			}
+
+			const uint32_t in2 = g2->InEdgeCount(node2);
+			if (in2 > 4 * core_len)
+			{
+				for (i = 0; i < core_len; i++)
+				{
+					other1 = order[i];
+					if (!g1->HasEdge(other1, node1) && g2->HasEdge(core_1[other1], node2))
 						return false;
+				}
+			}
+			else
+			{
+				const nodeID_t* in2_nbrs = g2->GetInEdgeSet(node2);
+				for (i = 0; i < in2; i++)
+				{
+					other2 = in2_nbrs[i];
+					if (core_2[other2] != NULL_NODE)
+					{
+						other1 = core_2[other2];
+						if (!g1->HasEdge(other1, node1))
+							return false;
+					}
 				}
 			}
 		}
 
-		//std::cout << "\nIs Feasible: " << node1 << " " << node2;
 		return true;
-
 	}
 
 
