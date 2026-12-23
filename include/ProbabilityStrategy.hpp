@@ -1,6 +1,7 @@
 #ifndef PROBABILITY_STRATEGY_HPP
 #define PROBABILITY_STRATEGY_HPP
 
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <type_traits>
@@ -63,9 +64,9 @@ namespace vflib
 				const auto& eattrs = source->GetOutEdgeAttrs();
 				if (!eattrs.empty())
 				{
-					// Keep preprocessing strictly O(|V|): exact when |E| <= |V|, uniform strided sample otherwise.
+					// Keep edge-label estimation sublinear O(sqrt(|E|)) with zero magic constants.
 					const size_t total_e = eattrs.size();
-					const size_t step = (total_e > node_count) ? (total_e / node_count) : 1;
+					const size_t step = std::max<size_t>(1, static_cast<size_t>(std::sqrt(static_cast<double>(total_e))));
 					size_t sampled = 0;
 
 					std::vector<std::pair<Edge, uint32_t>> small_cnt;
