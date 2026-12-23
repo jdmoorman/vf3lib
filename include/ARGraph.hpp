@@ -352,7 +352,9 @@ namespace vflib
 	inline bool ARGraph<Node, Edge>::HasEdge(nodeID_t n1, nodeID_t n2) const
 	{
 		nodeID_t index;
-		return GetNodeIndex(n1, n2, index);
+		if ((out_off[n1 + 1] - out_off[n1]) <= (in_off[n2 + 1] - in_off[n2]))
+			return GetNodeIndex(n1, n2, index);
+		return GetInNodeIndex(n1, n2, index);
 	}
 
 	/**
@@ -421,6 +423,24 @@ namespace vflib
 		if (len == 0)
 			return false;
 		const nodeID_t* base = in_nbr.data() + start;
+
+		// Fast linear scan for small adjacency lists
+		if (len <= 16)
+		{
+			for (uint32_t i = 0; i < len; ++i)
+			{
+				if (base[i] >= n1)
+				{
+					if (base[i] == n1)
+					{
+						index = i;
+						return true;
+					}
+					return false;
+				}
+			}
+			return false;
+		}
 
 		uint32_t lo = 0;
 		uint32_t rem = len;
@@ -602,8 +622,16 @@ namespace vflib
 	inline bool ARGraph<Node, Edge>::HasEdge(nodeID_t n1, nodeID_t n2, Edge &pattr) const
 	{
 		nodeID_t index;
-		if (GetNodeIndex(n1, n2, index)) {
-			pattr = out_attr[out_off[n1] + index];
+		if ((out_off[n1 + 1] - out_off[n1]) <= (in_off[n2 + 1] - in_off[n2]))
+		{
+			if (GetNodeIndex(n1, n2, index)) {
+				pattr = out_attr[out_off[n1] + index];
+				return true;
+			}
+			return false;
+		}
+		if (GetInNodeIndex(n1, n2, index)) {
+			pattr = in_attr[in_off[n2] + index];
 			return true;
 		}
 		return false;

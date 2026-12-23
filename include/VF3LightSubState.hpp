@@ -212,9 +212,12 @@ namespace vflib
 
 		// Per-state candidate iteration cursor
 		uint32_t last_candidate_index = 0;
+		nodeID_t active_pred_node = NULL_NODE;
 		nodeID_t active_pred_pair = NULL_NODE;
 		nodeDir_t active_pred_dir = NODE_DIR_NONE;
 		Edge1 active_pred_eattr{};
+		nodeID_t last_verified_n1 = NULL_NODE;
+		nodeID_t last_verified_n2 = NULL_NODE;
 
 		uint32_t* class_1 = nullptr;
 		uint32_t* class_2 = nullptr;
@@ -356,6 +359,7 @@ namespace vflib
 					last_candidate_index = 0;
 					if (preds.size() == 1)
 					{
+						active_pred_node = preds[0].node;
 						active_pred_pair = storage.core_1[preds[0].node];
 						active_pred_dir = preds[0].dir;
 						active_pred_eattr = preds[0].eattr;
@@ -372,6 +376,7 @@ namespace vflib
 							if (deg < best_deg)
 							{
 								best_deg = deg;
+								active_pred_node = pr.node;
 								active_pred_pair = target_p;
 								active_pred_dir = pr.dir;
 								active_pred_eattr = pr.eattr;
@@ -413,6 +418,8 @@ namespace vflib
 							nodeID_t cand = nbrs[last_candidate_index];
 							if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
 							{
+								last_verified_n1 = curr_n1;
+								last_verified_n2 = cand;
 								*pn1 = curr_n1;
 								*pn2 = cand;
 								return true;
@@ -428,6 +435,8 @@ namespace vflib
 						nodeID_t cand = nbrs[last_candidate_index];
 						if (storage.core_2[cand] == NULL_NODE && class_2[cand] == c)
 						{
+							last_verified_n1 = curr_n1;
+							last_verified_n2 = cand;
 							*pn1 = curr_n1;
 							*pn2 = cand;
 							return true;
@@ -435,10 +444,12 @@ namespace vflib
 						last_candidate_index++;
 					}
 				}
+				last_verified_n1 = NULL_NODE;
 				return false;
 			}
 			else
 			{
+				last_verified_n1 = NULL_NODE;
 				if (prev_n2 == NULL_NODE)
 					prev_n2 = has_sym_lb ? (sym_lb + 1) : 0;
 				else
@@ -498,22 +509,36 @@ namespace vflib
 				return false;
 			}
 
+			const bool pred_verified = (node1 == last_verified_n1 && node2 == last_verified_n2);
+			const bool skip_out = pred_verified && (active_pred_dir == NODE_DIR_IN);
+			const bool skip_in  = pred_verified && (active_pred_dir == NODE_DIR_OUT);
+
 			// Verify required out-edges to already-mapped pattern predecessors
 			const auto& m_out = storage.meta->mapped_out[node1];
-			for (const auto& pr : m_out)
+			if (!(skip_out && m_out.size() == 1))
 			{
-				Edge1 eattr1 = pr.second;
-				if (!g2->HasEdge(node2, storage.core_1[pr.first], eattr2) || !ef(eattr1, eattr2))
-					return false;
+				for (const auto& pr : m_out)
+				{
+					if (skip_out && pr.first == active_pred_node)
+						continue;
+					Edge1 eattr1 = pr.second;
+					if (!g2->HasEdge(node2, storage.core_1[pr.first], eattr2) || !ef(eattr1, eattr2))
+						return false;
+				}
 			}
 
 			// Verify required in-edges from already-mapped pattern predecessors
 			const auto& m_in = storage.meta->mapped_in[node1];
-			for (const auto& pr : m_in)
+			if (!(skip_in && m_in.size() == 1))
 			{
-				Edge1 eattr1 = pr.second;
-				if (!g2->HasEdge(storage.core_1[pr.first], node2, eattr2) || !ef(eattr1, eattr2))
-					return false;
+				for (const auto& pr : m_in)
+				{
+					if (skip_in && pr.first == active_pred_node)
+						continue;
+					Edge1 eattr1 = pr.second;
+					if (!g2->HasEdge(storage.core_1[pr.first], node2, eattr2) || !ef(eattr1, eattr2))
+						return false;
+				}
 			}
 
 			// Verify node-induced non-edge constraints against already-mapped vertices.
@@ -585,6 +610,7 @@ namespace vflib
 
 			core_len++;
 			added_node1 = node1;
+			last_verified_n1 = NULL_NODE;
 			storage.core_1[node1] = node2;
 			storage.core_2[node2] = node1;
 		}
