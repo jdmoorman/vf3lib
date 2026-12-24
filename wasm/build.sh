@@ -18,6 +18,7 @@ em++ -std=c++17 -O3 \
   -sALLOW_MEMORY_GROWTH=1 \
   -sENVIRONMENT=web,worker \
   -sINCOMING_MODULE_JS_API=wasmBinary,instantiateWasm,locateFile \
+  -sDYNAMIC_EXECUTION=0 \
   -sDISABLE_EXCEPTION_CATCHING=0
 
 cp "${SCRIPT_DIR}/vf3.d.ts" "${OUT_DIR}/vf3.d.ts"
